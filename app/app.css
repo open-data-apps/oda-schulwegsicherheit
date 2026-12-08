@@ -174,8 +174,18 @@
   display: none;
 }
 
-.sws-result-button,
-.sws-result-empty {
+.sws-school-results {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.sws-school-options {
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.sws-result-button {
   display: block;
   width: 100%;
   padding: 0.7rem 0.85rem;
@@ -203,16 +213,8 @@
 }
 
 .sws-result-button span,
-.sws-result-button small,
-.sws-result-empty,
-.sws-result-empty strong,
-.sws-result-empty span {
+.sws-result-button small {
   display: block;
-}
-
-.sws-result-button span,
-.sws-result-button small,
-.sws-result-empty span {
   color: #64748b;
   font-size: 0.84rem;
 }

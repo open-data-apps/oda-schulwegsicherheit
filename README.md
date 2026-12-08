@@ -20,7 +20,7 @@ Die App ist eine Single Page Application (Webapp) mit:
 
 Die Konfiguration wird vom ODAS geladen. Die App zeigt folgende Inhalte:
 
-- **Schulsuche**: Fehlertolerante Suche nach Schule, Ort, Adresse oder Schulform mit Dublettenbereinigung, besserer Trefferreihenfolge und Tastaturauswahl
+- **Schulsuche**: Fehlertolerante Suche nach Schulname, Ort, Adresse, Postleitzahl und Schulform. Bezirk und Ortsteil sind durchsuchbar, wenn die Quelle sie liefert. Die Trefferzahl zeigt, wie viele passende Schulen es gibt. „Weitere anzeigen“ erweitert die Vorschläge in Schritten zu acht.
 - **Kartenansicht**: Interaktive Leaflet-Karte mit OpenStreetMap-Kacheln. Der Startausschnitt richtet sich nach den geladenen Schulen.
 - **Unfallauswertung**: Laden von Unfallereignissen aus einer CSV-Datei, optional im ZIP
 - **Filterung**: Schulwegrelevante Unfälle mit Fuß- oder Radbezug an Werktagen zu Schulwegzeiten

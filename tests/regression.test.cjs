@@ -22,7 +22,7 @@ function element() {
     classList: { add() {}, remove() {}, toggle() {} },
     addEventListener(type, callback) { listeners.set(type, callback); },
     removeEventListener() {}, setAttribute() {}, removeAttribute() {}, contains() { return false; },
-    querySelectorAll() { return []; },
+    querySelectorAll() { return []; }, querySelector() { return null; }, focus() {},
     emit(type, event = {}) { return listeners.get(type)?.({ target: this, ...event }); },
   };
 }
@@ -44,7 +44,7 @@ function setup(fetchImpl = async () => ({ ok: true, json: async () => routePaylo
   vm.runInContext('this.registerRuntime = r => SCHULWEGSAFE_RUNTIME.activeRuntimes.set(r.rootElement, r);', api);
   const runtime = api.createRuntime({ routeServiceUrl: 'https://routes.example.test/route' }, element());
   runtime.data.hasChildData = true;
-  for (const key of ['schoolSearchInput', 'schoolSearchResults', 'schoolDetails', 'status', 'mapContainer', 'hazardKpis', 'dataFreshness', 'scoreSummary', 'routeModeNote', 'routeScoreHelp', 'routeAlternatives', 'hazardList', 'routeRecommendations', 'startAddressInput', 'startAddressResults', 'applyStartButton', 'geoLocateButton', 'copyShareLinkButton']) runtime.ui[key] = element();
+  for (const key of ['schoolSearchInput', 'schoolSearchPanel', 'schoolSearchResults', 'schoolSearchCount', 'schoolSearchMore', 'schoolSearchEmpty', 'schoolDetails', 'status', 'mapContainer', 'hazardKpis', 'dataFreshness', 'scoreSummary', 'routeModeNote', 'routeScoreHelp', 'routeAlternatives', 'hazardList', 'routeRecommendations', 'startAddressInput', 'startAddressResults', 'applyStartButton', 'geoLocateButton', 'copyShareLinkButton']) runtime.ui[key] = element();
   runtime.ui.routeModeButtons = ['foot', 'bike', 'car'].map(mode => Object.assign(element(), { dataset: { routeMode: mode } }));
   runtime.map = { fitBounds() {}, setView() {}, remove() {} };
   runtime.selectedSchool = school;
@@ -571,6 +571,67 @@ test('bei Schule plus Ort muessen beide Suchwoerter passen', () => {
   assert.deepEqual(Array.from(api.filterSchools(schools, 'Osterfeld Vaihingen'), record => record.id), ['BW-129123']);
   assert.deepEqual(Array.from(api.filterSchools(schools, 'Österfeld Vaihingen'), record => record.id), ['BW-129123']);
   assert.equal(api.normalizeSchool({ id: 'goethe', name: 'Goethe-Schule' }).name, 'Goethe-Schule');
+});
+
+test('Schulsuche erkennt vertauschte Buchstaben am Wortanfang und verwirft Einzelbuchstaben', () => {
+  const { api } = setup();
+  const schools = [
+    { id: 'arkona', name: 'Grundschule am Arkonaplatz' },
+    { id: 'akrona', name: 'Akrona-Grundschule' },
+    { id: 'kronach', name: 'Kronach-Grundschule' },
+    { id: 'galb', name: 'G.A.L.B Förderung gGmbH', schulform: 'Kombinierte berufliche Schule' },
+  ];
+  assert.deepEqual(Array.from(api.filterSchools(schools, 'Grundschule Akrona'), entry => entry.id), ['akrona', 'arkona']);
+  assert.deepEqual(Array.from(api.filterSchools(schools, 'Grundschule'), entry => entry.id).sort(), ['akrona', 'arkona', 'kronach']);
+});
+
+test('Schulsuche verwendet Ortsteil und Bezirk auch nach dem Laden aus dem Cache', async () => {
+  const { api, runtime } = setup();
+  runtime.config.schoolsDataUrl = 'https://example.test/berlin.geojson';
+  const cache = new Map([[`schools:${runtime.config.schoolsDataUrl}`, {
+    fetchedAt: Date.now(), data: [{ ...rawSchool, id: 'alt', name: 'Veralteter Cache ohne Bezirke' }],
+  }]]);
+  api.readCacheEntry = async (key) => cache.get(key);
+  api.writeCacheEntry = async (key, data) => cache.set(key, { data, fetchedAt: Date.now() });
+  api.fetchJsonResource = async () => ({
+    type: 'FeatureCollection', numberMatched: 1,
+    features: [{
+      properties: { bsn: 'testschule', schulname: 'Beispiel-Grundschule', bezirk: 'Pankow', ortsteil: 'Prenzlauer Berg' },
+      geometry: { type: 'Point', coordinates: [13.4, 52.537] },
+    }],
+  });
+  const fromSource = await api.loadSchools(runtime);
+  const fromCache = await api.loadSchools(runtime);
+  assert.equal(runtime.data.schoolsFromCache, true);
+  for (const schools of [fromSource, fromCache]) {
+    assert.equal(api.filterSchools(schools, 'Grundschule Pankow')[0]?.id, 'testschule');
+    assert.equal(api.filterSchools(schools, 'Grundschule Prenzlauer Berg')[0]?.id, 'testschule');
+  }
+});
+
+test('Schulsuche zeigt Gesamtzahl, erweitert Vorschläge und beginnt bei neuer Eingabe von vorn', () => {
+  const { api, runtime } = setup();
+  runtime.data.schools = Array.from({ length: 20 }, (_, index) => ({ id: String(index), name: `Grundschule ${index}` }));
+  api.bindUi(runtime);
+  const enterSchoolQuery = () => {
+    runtime.ui.schoolSearchInput.value = 'Grundschule';
+    runtime.ui.schoolSearchInput.emit('input');
+  };
+  const visibleCount = () => (runtime.ui.schoolSearchResults.innerHTML.match(/role="option"/g) || []).length;
+
+  enterSchoolQuery();
+  assert.equal(runtime.ui.schoolSearchCount.textContent, '8 von 20 Treffern');
+  assert.equal(visibleCount(), 8);
+  runtime.ui.schoolSearchMore.emit('click');
+  assert.equal(runtime.ui.schoolSearchCount.textContent, '16 von 20 Treffern');
+  assert.equal(visibleCount(), 16);
+  runtime.ui.schoolSearchMore.emit('click');
+  assert.equal(runtime.ui.schoolSearchCount.textContent, '20 Treffer');
+  assert.equal(runtime.ui.schoolSearchMore.hidden, true);
+  assert.equal(visibleCount(), 20);
+  enterSchoolQuery();
+  assert.equal(visibleCount(), 8);
+  assert.equal(runtime.ui.schoolSearchMore.hidden, false);
 });
 
 test('ein alter Schuldaten-Cache behaelt nicht den defekten Namen und Suchindex', async () => {

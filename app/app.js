@@ -120,7 +120,8 @@ function createRuntime(configdata, rootElement) {
     isLocating: false,
     search: {
       activeSchoolResultIndex: -1,
-      visibleSchoolResults: [],
+      schoolResults: [],
+      visibleSchoolLimit: SCHULWEGSAFE_DEFAULTS.maxSearchResults,
     },
     data: {
       schools: [],
@@ -231,8 +232,15 @@ function renderShell(runtime) {
           <div class="sws-controls">
             <div class="sws-control sws-control-search">
               <label for="school-search-input-${runtime.uid}">Schule suchen</label>
-              <input id="school-search-input-${runtime.uid}" class="form-control" type="search" placeholder="Schulname oder Ort" autocomplete="off" aria-expanded="false" aria-controls="school-search-results-${runtime.uid}" />
-              <div id="school-search-results-${runtime.uid}" class="sws-results is-hidden" role="listbox" aria-live="polite"></div>
+              <input id="school-search-input-${runtime.uid}" class="form-control" type="search" placeholder="Schulname oder Ort" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="school-search-results-${runtime.uid}" />
+              <div id="school-search-panel-${runtime.uid}" class="sws-results sws-school-results is-hidden">
+                <div class="d-flex flex-wrap gap-2 align-items-center justify-content-between border-bottom px-3 py-2">
+                  <small id="school-search-count-${runtime.uid}" role="status" aria-atomic="true"></small>
+                  <button id="school-search-more-${runtime.uid}" class="btn btn-outline-secondary" type="button" aria-controls="school-search-results-${runtime.uid}" hidden>Weitere anzeigen</button>
+                </div>
+                <div id="school-search-results-${runtime.uid}" class="sws-school-options" role="listbox" aria-label="Schulvorschläge"></div>
+                <div id="school-search-empty-${runtime.uid}" class="small text-body-secondary px-3 py-2" hidden>Versuche es mit Schulname, Ort, Bezirk oder Postleitzahl.</div>
+              </div>
             </div>
 
             <div class="sws-control sws-control-address">
@@ -333,7 +341,11 @@ function renderShell(runtime) {
 
   runtime.ui = {
     schoolSearchInput: runtime.rootElement.querySelector(`#school-search-input-${runtime.uid}`),
+    schoolSearchPanel: runtime.rootElement.querySelector(`#school-search-panel-${runtime.uid}`),
     schoolSearchResults: runtime.rootElement.querySelector(`#school-search-results-${runtime.uid}`),
+    schoolSearchCount: runtime.rootElement.querySelector(`#school-search-count-${runtime.uid}`),
+    schoolSearchMore: runtime.rootElement.querySelector(`#school-search-more-${runtime.uid}`),
+    schoolSearchEmpty: runtime.rootElement.querySelector(`#school-search-empty-${runtime.uid}`),
     schoolDetails: runtime.rootElement.querySelector(`#school-details-${runtime.uid}`),
     status: runtime.rootElement.querySelector(`#runtime-status-${runtime.uid}`),
     mapContainer: runtime.rootElement.querySelector(`#map-container-${runtime.uid}`),
@@ -357,13 +369,26 @@ function renderShell(runtime) {
 function bindUi(runtime) {
   updateRouteModeButtons(runtime);
   runtime.ui.schoolSearchInput.addEventListener("input", (event) => {
-    runtime.search.activeSchoolResultIndex = -1;
     renderSearchResults(runtime, event.target.value);
   });
 
   runtime.ui.schoolSearchInput.addEventListener("focus", () => {
-    if (runtime.ui.schoolSearchInput.value.trim().length >= 2) {
+    if (runtime.ui.schoolSearchPanel.classList.contains("is-hidden")) {
       renderSearchResults(runtime, runtime.ui.schoolSearchInput.value);
+    }
+  });
+
+  runtime.ui.schoolSearchMore.addEventListener("click", () => {
+    runtime.search.activeSchoolResultIndex = runtime.search.visibleSchoolLimit;
+    runtime.search.visibleSchoolLimit += SCHULWEGSAFE_DEFAULTS.maxSearchResults;
+    renderSchoolOptions(runtime);
+    runtime.ui.schoolSearchInput.focus({ preventScroll: true });
+  });
+
+  runtime.ui.schoolSearchMore.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      runtime.ui.schoolSearchInput.focus({ preventScroll: true });
+      hideSearchResults(runtime);
     }
   });
 
@@ -392,7 +417,7 @@ function bindUi(runtime) {
       hideStartAddressResults(runtime);
       return;
     }
-    if (!runtime.ui.schoolSearchInput.contains(event.target) && !runtime.ui.schoolSearchResults.contains(event.target)) {
+    if (!runtime.ui.schoolSearchInput.contains(event.target) && !runtime.ui.schoolSearchPanel.contains(event.target)) {
       hideSearchResults(runtime);
     }
     if (!runtime.ui.startAddressInput.contains(event.target) && !runtime.ui.startAddressResults.contains(event.target)) {
@@ -688,7 +713,7 @@ function createMap(runtime) {
 }
 
 async function loadSchools(runtime) {
-  const cacheKey = `schools:${runtime.config.schoolsDataUrl}`;
+  const cacheKey = `schools:v2:${runtime.config.schoolsDataUrl}`;
   const cached = await readCacheEntry(cacheKey);
   if (isCacheEntryFresh(cached, runtime.config.cacheTtlStunden)) {
     runtime.data.schoolsFetchedAt = cached.fetchedAt;
@@ -769,6 +794,8 @@ function normalizeSchool(rawSchool = {}) {
     adresse: pickString(source, ["adresse", "address", "strasse", "street"]),
     plz: pickString(source, ["plz", "zip", "postcode", "postleitzahl"]),
     ort: pickString(source, ["ort", "city", "stadt", "gemeinde"]),
+    bezirk: pickString(source, ["bezirk"]),
+    ortsteil: pickString(source, ["ortsteil"]),
     schulform: pickString(source, ["schulform", "type", "school_type", "schulart", "art"]),
     lat: geoLat,
     lon: geoLon,
@@ -896,75 +923,79 @@ function renderSearchResults(runtime, query) {
     return;
   }
 
-  const schools = filterSchools(runtime.data.schools, query).slice(0, SCHULWEGSAFE_DEFAULTS.maxSearchResults);
-  runtime.search.visibleSchoolResults = schools;
-  if (runtime.search.activeSchoolResultIndex >= schools.length) {
-    runtime.search.activeSchoolResultIndex = schools.length - 1;
-  }
-  runtime.ui.schoolSearchResults.classList.remove("is-hidden");
+  runtime.search.schoolResults = filterSchools(runtime.data.schools, normalizedQuery);
+  runtime.search.activeSchoolResultIndex = -1;
+  runtime.search.visibleSchoolLimit = SCHULWEGSAFE_DEFAULTS.maxSearchResults;
+  runtime.ui.schoolSearchPanel.classList.remove("is-hidden");
   runtime.ui.schoolSearchInput.setAttribute("aria-expanded", "true");
+  renderSchoolOptions(runtime);
+  runtime.ui.schoolSearchResults.scrollTop = 0;
+}
 
-  if (!schools.length) {
-    runtime.search.activeSchoolResultIndex = -1;
-    runtime.ui.schoolSearchResults.innerHTML = `
-      <div class="sws-result-empty">
-        <strong>Keine passende Schule gefunden.</strong>
-        <span>Versuche Name plus Ort, z.B. "Grundschule Stuttgart" oder "Vaihingen Österfeld".</span>
-      </div>
-    `;
-    return;
-  }
+function renderSchoolOptions(runtime) {
+  const { schoolResults, visibleSchoolLimit, activeSchoolResultIndex } = runtime.search;
+  const total = schoolResults.length;
+  const schools = schoolResults.slice(0, visibleSchoolLimit);
+  const hasMore = schools.length < total;
+  const count = hasMore ? `${schools.length} von ${total} Treffern` : `${total} Treffer`;
+  runtime.ui.schoolSearchCount.textContent = total ? count : "Keine passende Schule gefunden.";
+  runtime.ui.schoolSearchMore.hidden = !hasMore;
+  runtime.ui.schoolSearchEmpty.hidden = total > 0;
 
   runtime.ui.schoolSearchResults.innerHTML = schools
     .map((school, index) => `
-      <button type="button" class="sws-result-button ${index === runtime.search.activeSchoolResultIndex ? "is-active" : ""}" data-school-id="${escapeHtml(school.id)}" data-result-index="${index}" id="school-result-${runtime.uid}-${index}" role="option" aria-selected="${index === runtime.search.activeSchoolResultIndex ? "true" : "false"}">
+      <button type="button" class="sws-result-button ${index === activeSchoolResultIndex ? "is-active" : ""}" data-result-index="${index}" id="school-result-${runtime.uid}-${index}" role="option" tabindex="-1" aria-selected="${index === activeSchoolResultIndex ? "true" : "false"}">
         <strong>${escapeHtml(school.name)}</strong>
-        <span>${escapeHtml([school.ort, school.schulform].filter(Boolean).join(" · "))}</span>
+        <span>${escapeHtml(uniqueValues([school.ortsteil, school.bezirk, school.ort, school.schulform]).join(" · "))}</span>
         <small>${escapeHtml([school.adresse, school.plz, school.ort].filter(Boolean).join(", "))}</small>
       </button>
     `)
     .join("");
 
-  runtime.ui.schoolSearchResults.querySelectorAll("[data-school-id]").forEach((button) => {
+  runtime.ui.schoolSearchResults.querySelectorAll("[data-result-index]").forEach((button) => {
     button.addEventListener("click", () => {
-      const school = runtime.data.schools.find((entry) => entry.id === button.dataset.schoolId);
-      if (school) {
-        selectSchoolFromSearch(runtime, school);
-      }
+      selectSchoolFromSearch(runtime, schools[Number(button.dataset.resultIndex)]);
     });
   });
+
+  if (activeSchoolResultIndex >= 0) {
+    const activeId = `school-result-${runtime.uid}-${activeSchoolResultIndex}`;
+    runtime.ui.schoolSearchInput.setAttribute("aria-activedescendant", activeId);
+    runtime.ui.schoolSearchResults.querySelector(`#${activeId}`)?.scrollIntoView({ block: "nearest" });
+  } else {
+    runtime.ui.schoolSearchInput.removeAttribute("aria-activedescendant");
+  }
 }
 
 function hideSearchResults(runtime) {
   if (!runtime?.ui?.schoolSearchResults) return;
   runtime.ui.schoolSearchResults.innerHTML = "";
-  runtime.ui.schoolSearchResults.classList.add("is-hidden");
+  runtime.ui.schoolSearchPanel.classList.add("is-hidden");
   runtime.ui.schoolSearchInput?.setAttribute("aria-expanded", "false");
   runtime.ui.schoolSearchInput?.removeAttribute("aria-activedescendant");
-  runtime.search.visibleSchoolResults = [];
+  runtime.search.schoolResults = [];
   runtime.search.activeSchoolResultIndex = -1;
 }
 
 function moveSchoolResultSelection(runtime, direction) {
-  if (!runtime.search.visibleSchoolResults.length) {
+  if (!runtime.search.schoolResults.length) {
     renderSearchResults(runtime, runtime.ui.schoolSearchInput.value);
   }
-  const resultCount = runtime.search.visibleSchoolResults.length;
+  const resultCount = Math.min(runtime.search.schoolResults.length, runtime.search.visibleSchoolLimit);
   if (!resultCount) {
     return;
   }
 
   runtime.search.activeSchoolResultIndex = (runtime.search.activeSchoolResultIndex + direction + resultCount) % resultCount;
-  renderSearchResults(runtime, runtime.ui.schoolSearchInput.value);
-  runtime.ui.schoolSearchInput.setAttribute("aria-activedescendant", `school-result-${runtime.uid}-${runtime.search.activeSchoolResultIndex}`);
+  renderSchoolOptions(runtime);
 }
 
 function selectActiveSchoolResult(runtime) {
-  if (!runtime.search.visibleSchoolResults.length) {
+  if (!runtime.search.schoolResults.length) {
     renderSearchResults(runtime, runtime.ui.schoolSearchInput.value);
   }
-  const selectedSchool = runtime.search.visibleSchoolResults[runtime.search.activeSchoolResultIndex]
-    || runtime.search.visibleSchoolResults[0];
+  const selectedSchool = runtime.search.schoolResults[runtime.search.activeSchoolResultIndex]
+    || runtime.search.schoolResults[0];
   if (selectedSchool) {
     selectSchoolFromSearch(runtime, selectedSchool);
   }
@@ -1165,25 +1196,18 @@ function filterSchools(schools = [], query = "") {
 function getSchoolSearchRank(school, queryProfile) {
   const search = school.search || buildSchoolSearchIndex(school);
   let score = 0;
-  let missedTerms = 0;
 
-  queryProfile.groups.forEach((group) => {
+  for (const group of queryProfile.groups) {
     const termScore = getBestSchoolTermScore(search, group);
     if (termScore >= 80) {
-      missedTerms += 1;
-      score += 95;
-    } else {
-      score += termScore;
+      return 999;
     }
-  });
-
-  if (missedTerms > 0) {
-    return 999;
+    score += termScore;
   }
 
   score += getSchoolPhraseBoost(search, queryProfile);
   score += Math.min(18, Math.round(String(school.name || "").length / 8));
-  return Math.max(0, score);
+  return score;
 }
 
 function getBestSchoolTermScore(search, termGroup) {
@@ -1192,17 +1216,23 @@ function getBestSchoolTermScore(search, termGroup) {
 
 function getSingleSchoolTermScore(search, term) {
   const fields = [
-    { field: search.name, exact: 0, prefix: 4, contains: 12, fuzzy: 18 },
-    { field: search.city, exact: 7, prefix: 10, contains: 18, fuzzy: 24 },
-    { field: search.address, exact: 14, prefix: 18, contains: 26, fuzzy: 34 },
-    { field: search.zip, exact: 12, prefix: 16, contains: 28, fuzzy: 60 },
-    { field: search.type, exact: 16, prefix: 20, contains: 28, fuzzy: 36 },
+    { field: search.name, exact: 0, prefix: 4, contains: 12, fuzzy: 40 },
+    { field: search.city, exact: 7, prefix: 10, contains: 18, fuzzy: 44 },
+    { field: search.area, exact: 9, prefix: 12, contains: 20 },
+    { field: search.address, exact: 14, prefix: 18, contains: 26, fuzzy: 52 },
+    { field: search.zip, exact: 12, prefix: 16, contains: 28 },
+    { field: search.type, exact: 16, prefix: 20, contains: 28, fuzzy: 56 },
   ];
 
-  return fields.reduce((bestScore, config) => {
-    const fieldScore = getFieldTermScore(config.field, term, config);
-    return Math.min(bestScore, fieldScore);
-  }, 999);
+  const directScore = fields.reduce((bestScore, config) =>
+    Math.min(bestScore, getFieldTermScore(config.field, term, config)), 999);
+  if (directScore < 999 || !/^[a-z]{4,}$/.test(term)) {
+    return directScore;
+  }
+
+  const fuzzyMatch = fields.find((config) => config.fuzzy
+    && config.field?.tokens?.some((token) => isLikelySameSearchToken(term, token)));
+  return fuzzyMatch?.fuzzy ?? 999;
 }
 
 function getFieldTermScore(field, term, config) {
@@ -1218,14 +1248,11 @@ function getFieldTermScore(field, term, config) {
   if (field.text.includes(term) || field.compactText.includes(term)) {
     return config.contains;
   }
-  if (term.length >= 4 && field.tokens.some((token) => isLikelySameSearchToken(term, token))) {
-    return config.fuzzy;
-  }
   return 999;
 }
 
 function getSchoolPhraseBoost(search, queryProfile) {
-  const queries = [queryProfile.normalized, queryProfile.compact].filter(Boolean);
+  const queries = uniqueValues([queryProfile.normalized, queryProfile.compact]);
   let boost = 0;
 
   queries.forEach((query) => {
@@ -1285,7 +1312,7 @@ function getSchoolDuplicateKeys(school) {
 }
 
 function mergeSchoolRecord(target, source) {
-  ["name", "adresse", "plz", "ort"].forEach((key) => {
+  ["name", "adresse", "plz", "ort", "bezirk", "ortsteil"].forEach((key) => {
     if (!target[key] && source[key]) {
       target[key] = source[key];
     }
@@ -1327,6 +1354,7 @@ function buildSchoolSearchIndex(school) {
   return {
     name: buildSearchField(school.name),
     city: buildSearchField(school.ort),
+    area: buildSearchField(uniqueValues([school.ortsteil, school.bezirk]).join(" ")),
     address: buildSearchField(school.adresse),
     zip: buildSearchField(school.plz),
     type: buildSearchField(school.schulform),
@@ -1415,61 +1443,48 @@ function expandSchoolSearchTerm(term) {
 }
 
 function isLikelySameSearchToken(term, token) {
-  if (!term || !token) {
+  const maxDistance = term.length >= 10 ? 2 : 1;
+  const shortestPrefix = Math.max(4, term.length - maxDistance);
+  const longestPrefix = Math.min(token.length, term.length + maxDistance);
+  if (longestPrefix < shortestPrefix) {
     return false;
   }
-  if (token.startsWith(term) || term.startsWith(token)) {
-    return true;
-  }
-  if (!haveCompatibleFuzzyPrefix(term, token)) {
+  const sameStart = token.startsWith(term.slice(0, 2));
+  const firstLettersSwapped = term[0] === token[1] && term[1] === token[0];
+  const secondAndThirdSwapped = term[0] === token[0] && term[1] === token[2] && term[2] === token[1];
+  if (!sameStart && !firstLettersSwapped && !secondAndThirdSwapped) {
     return false;
   }
-  const maxDistance = Math.max(1, Math.min(2, Math.floor(Math.max(term.length, token.length) / 5)));
-  if (Math.abs(term.length - token.length) > maxDistance) {
-    return false;
-  }
-  return levenshteinDistance(term, token, maxDistance) <= maxDistance;
-}
 
-function haveCompatibleFuzzyPrefix(term, token) {
-  const left = String(term || "").slice(0, 2);
-  const right = String(token || "").slice(0, 2);
-  if (left.length < 2 || right.length < 2) {
-    return left === right;
-  }
-  return left === right;
-}
-
-function levenshteinDistance(left, right, maxDistance = 3) {
-  const leftLength = left.length;
-  const rightLength = right.length;
-  if (Math.abs(leftLength - rightLength) > maxDistance) {
-    return maxDistance + 1;
-  }
-
-  let previous = Array.from({ length: rightLength + 1 }, (_, index) => index);
-  for (let leftIndex = 1; leftIndex <= leftLength; leftIndex += 1) {
+  let beforePrevious;
+  let previous = Array.from({ length: longestPrefix + 1 }, (_, index) => index);
+  for (let leftIndex = 1; leftIndex <= term.length; leftIndex += 1) {
     const current = [leftIndex];
     let rowMinimum = current[0];
 
-    for (let rightIndex = 1; rightIndex <= rightLength; rightIndex += 1) {
-      const substitutionCost = left[leftIndex - 1] === right[rightIndex - 1] ? 0 : 1;
-      const value = Math.min(
+    for (let rightIndex = 1; rightIndex <= longestPrefix; rightIndex += 1) {
+      const substitutionCost = term[leftIndex - 1] === token[rightIndex - 1] ? 0 : 1;
+      let value = Math.min(
         previous[rightIndex] + 1,
         current[rightIndex - 1] + 1,
         previous[rightIndex - 1] + substitutionCost,
       );
+      // Zwei vertauschte Nachbarbuchstaben zählen als ein Tippfehler.
+      if (leftIndex > 1 && rightIndex > 1 && term[leftIndex - 1] === token[rightIndex - 2] && term[leftIndex - 2] === token[rightIndex - 1]) {
+        value = Math.min(value, beforePrevious[rightIndex - 2] + 1);
+      }
       current[rightIndex] = value;
       rowMinimum = Math.min(rowMinimum, value);
     }
 
     if (rowMinimum > maxDistance) {
-      return maxDistance + 1;
+      return false;
     }
+    beforePrevious = previous;
     previous = current;
   }
 
-  return previous[rightLength];
+  return previous.slice(shortestPrefix).some((distance) => distance <= maxDistance);
 }
 
 function uniqueValues(values) {

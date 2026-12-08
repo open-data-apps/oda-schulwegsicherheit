@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.42.3 - 2026-12-08
+
+- Die Schulsuche erkennt vertauschte Buchstaben auch in Wortanfängen. Exakte Treffer erhalten Vorrang. Einzelbuchstaben in Schulnamen erzeugen keine unscharfen Treffer mehr.
+- Die Vorschläge zeigen die Trefferzahl und lassen sich schrittweise erweitern. Bezirk und Ortsteil sind durchsuchbar, wenn die Datenquelle sie liefert.
+
 ## 1.42.2 - 2026-12-08
 
 - Links zur Schule zeigen das Schulumfeld. Ein Startpunkt aus einem geteilten Link wird nur mit zwei ausgefüllten, numerischen Koordinaten übernommen.
