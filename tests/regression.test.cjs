@@ -30,7 +30,7 @@ function element() {
 function setup(fetchImpl = async () => ({ ok: true, json: async () => routePayload })) {
   const storage = new Map();
   const calls = [];
-  const layer = () => ({ addTo() { return this; }, remove() {} });
+  const layer = () => ({ addTo() { return this; }, bindPopup() {}, remove() {} });
   const api = vm.createContext({
     URL, URLSearchParams, AbortController, DOMException, console, setTimeout, clearTimeout,
     document: { addEventListener() {}, removeEventListener() {} },
@@ -43,6 +43,7 @@ function setup(fetchImpl = async () => ({ ok: true, json: async () => routePaylo
   vm.runInContext(source, api, { filename: 'app.js' });
   vm.runInContext('this.registerRuntime = r => SCHULWEGSAFE_RUNTIME.activeRuntimes.set(r.rootElement, r);', api);
   const runtime = api.createRuntime({ routeServiceUrl: 'https://routes.example.test/route' }, element());
+  runtime.data.hasChildData = true;
   for (const key of ['schoolSearchInput', 'schoolSearchResults', 'schoolDetails', 'status', 'mapContainer', 'hazardKpis', 'dataFreshness', 'scoreSummary', 'routeModeNote', 'routeScoreHelp', 'routeAlternatives', 'hazardList', 'routeRecommendations', 'startAddressInput', 'startAddressResults', 'applyStartButton', 'geoLocateButton', 'copyShareLinkButton']) runtime.ui[key] = element();
   runtime.ui.routeModeButtons = ['foot', 'bike', 'car'].map(mode => Object.assign(element(), { dataset: { routeMode: mode } }));
   runtime.map = { fitBounds() {}, setView() {}, remove() {} };
@@ -81,16 +82,17 @@ test('die Oberfläche zeigt deutsche Umlaute in Beschriftungen und Eingabehilfen
   runtime.rootElement.querySelector = () => element();
   api.renderShell(runtime);
   const html = runtime.rootElement.innerHTML;
-  assert.match(html, /Baden-Württemberg · Schulwege datenbasiert einschätzen/);
-  assert.match(html, /placeholder="z\.B\. Österfeld Vaihingen/);
+  assert.match(html, /Schulwege und Unfallpunkte/);
+  assert.match(html, /placeholder="Schulname oder Ort"/);
   assert.match(html, /placeholder="Straße, Ort oder Haltestelle"/);
   assert.match(html, /data-route-mode="foot">Fußweg</);
   assert.match(html, /Schule und Startpunkt wählen/);
 });
 
 test('Erklärungen verwenden weiterhin Umlaute', () => {
-  const { api } = setup();
-  assert.match(api.getScoreExplanation(1.2), /Fuß-\/Radbezug und neuere Unfälle wiegen stärker/);
+  const { api, runtime } = setup();
+  api.renderScoreGuide(runtime, { score: 1.2, level: 'niedrig' });
+  assert.match(runtime.ui.routeScoreHelp.innerHTML, /Fuß\/Rad stärker/);
   assert.match(api.getGeolocationInsecureContextMessage(), /über HTTPS/);
 });
 
@@ -115,6 +117,43 @@ test('eine berechnete Fußroute hat auch im kompakten Score die korrekte Beschri
   assert.match(runtime.ui.scoreSummary.innerHTML, /Fußweg/);
   assert.doesNotMatch(runtime.ui.scoreSummary.innerHTML, /Fussweg|Routenbewertung/);
   assert.match(runtime.ui.routeModeNote.textContent, /^Fußweg mit Routing:/);
+});
+
+for (const [label, coordinates] of [
+  ['fehlenden Koordinaten', ''],
+  ['nur einem Koordinatenwert', '&lat=48.7264626'],
+  ['einem leeren Koordinatenwert', '&lat=48.7264626&lon=%20'],
+]) {
+  test(`ein Schullink mit ${label} öffnet das Schulumfeld ohne Routing`, async () => {
+    const { api, runtime, calls } = setup();
+    api.window.location.search = `?schule=BW-129123${coordinates}`;
+    runtime.data.schools = [school];
+    runtime.data.accidents = [api.normalizeAccident({
+      XGCSWGS84: '9.1106', YGCSWGS84: '48.7327', UJAHR: 2021, IstFuss: '1',
+    })];
+    runtime.selectedSchool = null;
+    runtime.startPoint = null;
+
+    assert.equal(await api.applySharedStateFromUrl(runtime), true);
+    assert.equal(runtime.selectedSchool, school);
+    assert.equal(runtime.data.nearbyAccidents.length, 1);
+    assert.equal(runtime.startPoint, null);
+    assert.equal(calls.length, 0);
+  });
+}
+
+test('ein Schullink mit vollständigen Startkoordinaten stellt die Route wieder her', async () => {
+  const { api, runtime, calls } = setup();
+  api.window.location.search = '?schule=BW-129123&lat=48.7264626&lon=9.1131764&modus=foot';
+  runtime.data.schools = [school];
+  runtime.selectedSchool = null;
+  runtime.startPoint = null;
+
+  assert.equal(await api.applySharedStateFromUrl(runtime), true);
+  assert.equal(runtime.startPoint.lat, 48.7264626);
+  assert.equal(runtime.startPoint.lon, 9.1131764);
+  assert.equal(calls.length, 1);
+  assert.equal(runtime.data.routeCandidates.length, 1);
 });
 
 
@@ -281,6 +320,142 @@ test('die Adresssuche funktioniert ohne Einwilligung und nutzt die eingegebene A
   assert.equal(storage.size, 0);
 });
 
+test('die Karte und die Adresssuche nutzen die Berliner Schulstandorte', async () => {
+  const { api, runtime, calls } = setup(async () => ({ ok: true, json: async () => [] }));
+  const schools = [
+    { ...school, id: '01G01', ort: 'Berlin', lat: 52.537, lon: 13.4 },
+    { ...school, id: '02G01', ort: 'Berlin', lat: 52.49, lon: 13.42 },
+  ];
+  let mapBounds;
+  runtime.map.fitBounds = bounds => { mapBounds = bounds; };
+  api.createMap = () => {};
+  api.ensureMapAssets = async () => {};
+  api.loadSchools = async () => schools;
+  api.loadAccidentAtlas = async () => ({ accidents: [], totalCount: 0, discardedCount: 0, hasChildData: false });
+  runtime.config.schoolsDataUrl = 'https://example.test/berlin.json';
+  runtime.config.accidentDataUrl = 'https://example.test/berlin.zip';
+  await api.initializeRuntime(runtime);
+  assert.deepEqual(JSON.parse(JSON.stringify(mapBounds)), [[52.49, 13.4], [52.537, 13.42]]);
+  runtime.selectedSchool = schools[0];
+  await api.searchStartAddress(runtime, 'Zionskirchplatz');
+  const params = new URL(calls[0].args[0]).searchParams;
+  assert.equal(params.get('q'), 'Zionskirchplatz, Berlin');
+  const [west, south, east, north] = params.get('viewbox').split(',').map(Number);
+  assert.ok(west < 13.4 && south < 52.49 && east > 13.42 && north > 52.537);
+});
+
+test('Schulstandorte werden direkt aus dem amtlichen GeoJSON gelesen', async () => {
+  const { api, runtime } = setup();
+  const url = 'https://gdi.berlin.de/services/wfs/schulen?service=WFS&request=GetFeature&outputFormat=application%2Fjson';
+  runtime.config.schoolsDataUrl = url;
+  assert.equal(api.validateUrlTypErwartung(url, 'json-wfs'), null);
+  api.fetchJsonResource = async () => ({
+    type: 'FeatureCollection', numberMatched: 1,
+    features: [{
+      type: 'Feature', id: 'schulen.1',
+      properties: { bsn: '01G01', schulname: 'Grundschule am Arkonaplatz', strasse: 'Ruppiner Straße', hausnr: '47', plz: '10115' },
+      geometry: { type: 'Point', coordinates: [13.4, 52.537] },
+    }],
+  });
+  const [berlinSchool] = await api.loadSchools(runtime);
+  assert.equal(berlinSchool.id, '01G01');
+  assert.equal(berlinSchool.lat, 52.537);
+  assert.equal(berlinSchool.lon, 13.4);
+  assert.equal(berlinSchool.adresse, 'Ruppiner Straße 47');
+});
+
+test('fehlende Seiten aus dem Schul-WFS werden nicht als vollständiger Bestand gespeichert', async () => {
+  const { api, runtime } = setup();
+  api.fetchJsonResource = async () => ({ type: 'FeatureCollection', numberMatched: 1, features: [] });
+  await assert.rejects(api.loadSchools(runtime), /unvollständig/);
+});
+
+test('amtliche Unfall-CSV wird ohne ZIP geladen, HTML als Fehlermeldung behandelt', async () => {
+  const { api, runtime } = setup();
+  runtime.config.accidentDataUrl = 'https://example.test/unfaelle.csv';
+  api.fetchOdasCompatibleText = async () => 'UJAHR;XGCSWGS84;YGCSWGS84;UWOCHENTAG;USTUNDE;IstFuss;IstRad\n2021;13,4;52,5;2;7;1;0';
+  api.Papa = require('../app/vendor/papaparse/papaparse.min.js');
+  const loaded = await api.loadAccidentAtlas(runtime);
+  assert.equal(loaded.accidents.length, 1);
+  assert.equal(loaded.accidents[0].properties.jahr, 2021);
+  api.fetchOdasCompatibleText = async () => '<!doctype html><title>Statistik</title>';
+  await assert.rejects(api.loadAccidentAtlas(runtime), /HTML statt CSV/);
+});
+
+test('bei defektem Unfall-Download bleiben Schulsuche und Route nutzbar und zeigen keine Nullfälle', async () => {
+  const { api, runtime } = setup();
+  runtime.config.schoolsDataUrl = 'https://example.test/berlin.json';
+  runtime.config.accidentDataUrl = 'https://example.test/berlin.csv';
+  api.createMap = () => {};
+  api.ensureMapAssets = async () => {};
+  api.loadSchools = async () => [school];
+  api.loadAccidentAtlas = async () => { throw new Error('Unfallquelle liefert HTML statt CSV.'); };
+  await api.initializeRuntime(runtime);
+  assert.equal(runtime.data.schools.length, 1);
+  assert.match(runtime.ui.dataFreshness.textContent, /Unfalldaten derzeit nicht verfügbar/);
+  assert.doesNotMatch(runtime.ui.hazardKpis.innerHTML, /0 Punkte/);
+  await api.evaluateRoute(runtime);
+  assert.equal(runtime.data.routeCandidates.length, 1);
+  assert.match(runtime.ui.scoreSummary.innerHTML, /Unfalldaten derzeit nicht verfügbar/);
+  assert.doesNotMatch(runtime.ui.routeAlternatives.innerHTML, /0 Unfallpunkte/);
+});
+
+test('der öffentliche Adressdienst wird erst nach bestätigter Suche abgerufen', () => {
+  const { api, runtime, calls } = setup();
+  const timers = [];
+  api.setTimeout = callback => { timers.push(callback); };
+  api.queueAddressSearch(runtime, 'Zionskirchplatz');
+  assert.equal(timers.length, 0);
+  assert.equal(calls.length, 0);
+});
+
+test('bei mehreren Adresstreffern wartet die App auf die Auswahl des Startpunkts', async () => {
+  const { api, runtime, calls } = setup(async () => ({ ok: true, json: async () => [
+    { lat: 52.52, lon: 13.41, display_name: 'Erster Treffer' },
+    { lat: 52.54, lon: 13.41, display_name: 'Zweiter Treffer' },
+  ] }));
+  runtime.ui.startAddressInput.value = 'Beispielstraße';
+  runtime.startPoint = null;
+  await api.resolveStartAddressAndRoute(runtime);
+  assert.equal(calls.length, 1);
+  assert.equal(runtime.startPoint, null);
+  assert.match(runtime.ui.startAddressResults.innerHTML, /Zweiter Treffer/);
+  assert.match(runtime.ui.status.textContent, /Treffer auswählen/);
+});
+
+test('beim Unfallimport bleiben fehlende und verneinte Kinderbeteiligung unterscheidbar', () => {
+  const { api } = setup();
+  assert.equal(api.normalizeAccident({}).properties.ist_kind, null);
+  assert.equal(api.normalizeAccident({ IstKind: '' }).properties.ist_kind, null);
+  assert.equal(api.normalizeAccident({ IstKind: '0' }).properties.ist_kind, false);
+  assert.equal(api.normalizeAccident({ ist_kind: '1' }).properties.ist_kind, true);
+  assert.equal(api.normalizeAccidentAtlasCacheEntry({ accidents: [], hasChildData: true }).hasChildData, true);
+  assert.equal(api.normalizeAccidentAtlasCacheEntry({ accidents: [] }).hasChildData, false);
+});
+
+test('ein Unfall außerhalb des Schulumfelds zählt für die gesamte Route ohne Kindermerkmal', async () => {
+  const { api, runtime } = setup(async () => ({ ok: true, json: async () => ({
+    routes: [{ distance: 3000, duration: 2160, geometry: {
+      type: 'LineString', coordinates: [[9.113, 48.705], [9.113, 48.732765]],
+    } }],
+  }) }));
+  const accident = api.normalizeAccident({ lon: '9.113', lat: '48.71', UJAHR: 2021, IstRad: '1' });
+  runtime.data.accidents = [accident];
+  runtime.data.nearbyAccidents = [];
+  runtime.data.hasChildData = false;
+  api.renderHazardKpis(runtime, []);
+  await api.evaluateRoute(runtime);
+  assert.equal(runtime.data.routeCandidates[0].scoreResult.hits.length, 1);
+  assert.match(runtime.ui.scoreSummary.innerHTML, /1 Unfallpunkt/);
+  assert.doesNotMatch(runtime.ui.scoreSummary.innerHTML, />Score<|Geringes Risiko/);
+  assert.doesNotMatch(runtime.ui.hazardKpis.innerHTML, /0 Kinder/);
+  assert.doesNotMatch(runtime.ui.hazardList.innerHTML, /<th>Gewicht<\/th>/);
+  assert.doesNotMatch(runtime.ui.routeAlternatives.innerHTML, /is-best/);
+  assert.equal(runtime.layers.accidents.length, 1);
+  api.invalidateRoute(runtime);
+  assert.equal(runtime.layers.accidents.length, 0);
+});
+
 test('unter vier Zeichen beginnt keine Adresssuche', () => {
   const { api, runtime, calls } = setup();
   const timers = [];
@@ -342,6 +517,7 @@ test('Enter waehrend des Such-Debounce berechnet trotz langsamer Geocodierung ei
   const { api, runtime, calls } = setup(url => url.includes('nominatim')
     ? new Promise(resolve => responses.push(resolve))
     : Promise.resolve({ ok: true, json: async () => routePayload }));
+  runtime.config.geocodingServiceUrl = 'https://nominatim.example.test/search';
   api.setTimeout = callback => { const timer = { callback, cancelled: false }; timers.push(timer); return timer; };
   api.clearTimeout = timer => { if (timer) timer.cancelled = true; };
   api.bindUi(runtime);
@@ -360,6 +536,7 @@ test('Fehler einer veralteten Adresssuche ueberschreiben nicht den aktuellen Sta
   let rejectSearch;
   const timers = [];
   const { api, runtime } = setup(() => new Promise((_resolve, reject) => { rejectSearch = reject; }));
+  runtime.config.geocodingServiceUrl = 'https://nominatim.example.test/search';
   api.setTimeout = callback => { timers.push(callback); return timers.length; };
   api.clearTimeout = () => {};
   api.bindUi(runtime);
@@ -402,4 +579,18 @@ test('ein alter Schuldaten-Cache behaelt nicht den defekten Namen und Suchindex'
   const results = await api.loadSchools(runtime);
   assert.equal(results[0].name, 'Österfeldschule Grundschule Vaihingen');
   assert.equal(api.filterSchools(results, 'Oesterfeld Vaihingen')[0]?.id, 'BW-129123');
+});
+
+test('fehlende und unzulässige Schulkoordinaten gelangen weder aus der Quelle noch aus dem Cache in die Karte', async () => {
+  const { api, runtime } = setup();
+  const schools = [
+    rawSchool,
+    { id: 'ohne', name: 'Fehlerhafter Standort', geo: ['', ' '] },
+    { id: 'pol', name: 'Unzulässige Breite', lat: 100, lon: 9 },
+    { id: 'nullinsel', name: 'Alte Normalisierung', lat: 0, lon: 0 },
+  ];
+  api.fetchJsonResource = async () => schools;
+  assert.deepEqual(Array.from(await api.loadSchools(runtime), record => record.id), [rawSchool.id]);
+  api.readCacheEntry = async () => ({ fetchedAt: Date.now(), data: schools });
+  assert.deepEqual(Array.from(await api.loadSchools(runtime), record => record.id), [rawSchool.id]);
 });

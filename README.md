@@ -1,6 +1,6 @@
-# Schulwegsicherheit BW
+# SchulwegSafe
 
-Die App **Schulwegsicherheit BW** bietet eine interaktive, map-zentrierte Einschätzung möglicher Schulwege in Baden-Württemberg.
+**SchulwegSafe** zeigt mögliche Schulwege und historische Unfallereignisse. Berlin und Baden-Württemberg können mit demselben App-Paket als eigene Instanzen eingerichtet werden.
 
 Die App ist für die Verwendung im [Open Data App Store](https://open-data-app-store.de/) gemacht und entspricht der [Open Data App](https://open-data-apps.github.io/open-data-app-docs/open-data-app-spezifikation/).
 
@@ -21,21 +21,20 @@ Die App ist eine Single Page Application (Webapp) mit:
 Die Konfiguration wird vom ODAS geladen. Die App zeigt folgende Inhalte:
 
 - **Schulsuche**: Fehlertolerante Suche nach Schule, Ort, Adresse oder Schulform mit Dublettenbereinigung, besserer Trefferreihenfolge und Tastaturauswahl
-- **Kartenansicht**: Interaktive Leaflet-Karte mit OpenStreetMap-Kacheln
-- **Unfallatlas-Auswertung**: Laden des externen Unfallatlas-CSV-ZIP-Downloads
+- **Kartenansicht**: Interaktive Leaflet-Karte mit OpenStreetMap-Kacheln. Der Startausschnitt richtet sich nach den geladenen Schulen.
+- **Unfallauswertung**: Laden von Unfallereignissen aus einer CSV-Datei, optional im ZIP
 - **Filterung**: Schulwegrelevante Unfälle mit Fuß- oder Radbezug an Werktagen zu Schulwegzeiten
 - **Heatmap und Einzelpunkte**: Darstellung der Unfallpunkte im Umfeld einer ausgewählten Schule
 - **Startadresse**: Suche einer Startadresse per Nominatim, Kartenklick oder Standortfunktion
 - **Routing**: Konfigurierter Dienst oder öffentlicher OSRM-Autodienst als Primärdienst; bei Fehler oder unbrauchbarer Route folgt automatisch genau ein FOSSGIS-Versuch, Fuß und Rad überspringen den öffentlichen Autodienst
-- **Bewertung**: Score entlang des berechneten Routenkorridors mit Distanz, Dauer und Unfallpunkt-Treffern
-- **Score-Erklärung**: Übersichtlicher Score-Guide mit Skala, Schwellenwerten und Bewertungsfaktoren direkt in der Routenbewertung
+- **Routenauswertung**: Distanz, Dauer und historische Unfallpunkte bis 50 m neben der gesamten Route. Bei vollständig erfasster Kinderbeteiligung erscheinen zusätzlich die Kinderkennzahl und der gewichtete Score.
 - **Standort-Hinweise**: Ladeanzeige, robuster zweiter Ortungsversuch und verständliche Meldungen bei Browserfreigabe, Desktop-Einschränkungen oder mobilen Standortdiensten
 
 ---
 
 ## Für wen ist diese App?
 
-Diese App richtet sich an Eltern, Schülerinnen und Schüler sowie an Schulen und Kommunen in Baden-Württemberg. Voraussetzung ist kein spezielles Datenwissen – wer den Schulweg eines Kindes kennt, kann die App direkt nutzen.
+Die App richtet sich an Eltern, Schülerinnen und Schüler sowie an Schulen und Kommunen. Für die Bedienung ist kein spezielles Datenwissen erforderlich.
 
 ---
 
@@ -43,8 +42,8 @@ Diese App richtet sich an Eltern, Schülerinnen und Schüler sowie an Schulen un
 
 Die App verarbeitet zwei externe Datenquellen:
 
-- **Schuldaten JSON**: Array oder Objekt mit `schools`, `data` oder `results`; unterstützt werden u.a. Felder für Name, Adresse, Ort, Schulform und Koordinaten.
-- **Unfallatlas CSV-ZIP**: ZIP-Datei mit einer CSV-Datei. Ausgewertet werden die Kernfelder `UJAHR`, `UWOCHENTAG`, `USTUNDE`, `IstRad`, `IstFuss`, `IstKind`, `XGCSWGS84` und `YGCSWGS84`.
+- **Schuldaten** als JSON-Liste, Objekt mit `schools`, `data` oder `results` oder als GeoJSON-FeatureCollection mit WGS84-Punkten.
+- **Unfalldaten** als CSV, optional in einem ZIP. Kernfelder sind `UJAHR`, `UWOCHENTAG`, `USTUNDE`, `IstRad`, `IstFuss`, `XGCSWGS84` und `YGCSWGS84`. `IstKind` ist optional. Bei fehlenden oder unvollständigen Angaben verwendet die App die Anzeige mit Fallzahlen.
 
 Die ZIP-Datei wird im Browser mit JSZip gelesen. Standard lädt die App beide Quellen
 direkt. Über den Konfigurationsschalter `proxyAktiv` (Default `nein`) können die Abrufe
@@ -60,10 +59,16 @@ zwischengespeichert.
 
 | Konfiguration | Beschreibung | Beispiel |
 | ------------- | ------------ | -------- |
-| `apiurls.schulen` | JSON-Datensatz mit Schulen in Baden-Württemberg | `https://raw.githubusercontent.com/Datenschule/schulscraper-data/master/schools/baden-wuerttemberg.json` |
-| `apiurls.unfallatlas` | Unfallatlas CSV-ZIP | `https://www.opengeodata.nrw.de/produkte/transport_verkehr/unfallatlas/Unfallorte2024_EPSG25832_CSV.zip` |
+| `apiurls.schulen` | JSON-Datei oder WFS-Abfrage mit GeoJSON | [Standarddaten Baden-Württemberg (JSON)](https://raw.githubusercontent.com/Datenschule/schulscraper-data/master/schools/baden-wuerttemberg.json) |
+| `apiurls.unfallatlas` | Unfallereignisse als CSV oder CSV im ZIP | [Standarddaten Unfallatlas 2024 (ZIP)](https://www.opengeodata.nrw.de/produkte/transport_verkehr/unfallatlas/Unfallorte2024_EPSG25832_CSV.zip) |
 | `routeServiceUrl` | Eigener Routing-Service mit `mode` (POST) oder passend vorbereitetem OSRM-Endpunkt | leer: öffentlicher OSRM-Dienst nur für Auto; Fuß/Rad überspringen ihn, FOSSGIS wird direkt genutzt |
-| `geocodingServiceUrl` | Nominatim-kompatible Such-URL für die Adressauflösung | leer für den öffentlichen Standard; Vorschläge ab 4 Zeichen nach 450 ms Tipp-Pause |
+| `geocodingServiceUrl` | Nominatim-kompatible Such-URL | leer für den öffentlichen Standard mit Suche per Enter oder „Route berechnen“ |
+
+### Instanz für Berlin
+
+- `apiurls.schulen` erhält die vollständige WFS-Abfrage, die die Schulstandorte als GeoJSON liefert. [WFS-Abfrage](https://gdi.berlin.de/services/wfs/schulen?service=WFS&version=2.0.0&request=GetFeature&typeNames=schulen%3Aschulen&count=2000&outputFormat=application%2Fjson&srsName=EPSG%3A4326) · [Katalogeintrag](https://daten.berlin.de/datensaetze/schulen-wfs-ebc64e18)
+- `apiurls.unfallatlas` erhält die CSV-Adresse auf dem Download-Server des Amts für Statistik Berlin-Brandenburg. [Unfall-CSV 2021](https://download.statistik-berlin-brandenburg.de/c2b6d25afa19b607/8d9164595b8b/AfSBBB_BE_LOR_Strasse_Strassenverkehrsunfaelle_2021_Datensatz.csv) · [Katalogeintrag](https://daten.berlin.de/datensaetze/strabenverkehrsunfalle-nach-unfallort-in-berlin-2021)
+- Setze `proxyAktiv` auf `nein`. Der Browser ruft beide Quellen direkt ab. Wenn die Unfallquelle ausfällt, bleiben Schulsuche und Routing nutzbar und die Unfallanzeige meldet den Ausfall.
 
 ---
 
@@ -163,7 +168,7 @@ Der Inhaltsbereich wird in `app/app.js` erstellt. App-spezifisches Styling liegt
 
 Die App verwendet [Leaflet.js](https://leafletjs.com/) und [Leaflet.heat](https://github.com/Leaflet/Leaflet.heat). Die Karte nutzt OpenStreetMap-Kacheln und benötigt keinen Karten-API-Key. Hinweise zur Kartengrundlage und zum Routing sowie der kompakte Link [OpenStreetMap-Kartenfehler melden](https://www.openstreetmap.org/fixthemap) stehen direkt unter der Karte.
 
-Für Adressvorschläge wird die Nominatim-Suche genutzt. Eine Anfrage wird nach mindestens vier eingegebenen Zeichen und einer Tipp-Pause von 450 Millisekunden an den konfigurierten Geocoding-Dienst gesendet; bei leerem `geocodingServiceUrl` ist dies `nominatim.openstreetmap.org`. Suchtext und Ort der gewählten Schule werden übermittelt.
+Der Geocoding-Dienst bevorzugt Treffer im Ausschnitt der geladenen Schulstandorte. Bei leerem `geocodingServiceUrl` wird der öffentliche Dienst `nominatim.openstreetmap.org` erst mit Enter oder „Route berechnen“ abgefragt. Für den öffentlichen Dienst gilt die [Nominatim-Nutzungsrichtlinie](https://operations.osmfoundation.org/policies/nominatim/), einschließlich der Begrenzung auf eine Anfrage pro Sekunde für die gesamte Anwendung. Ein eigener Dienst kann Vorschläge nach vier Zeichen und 450 ms Tipp-Pause unterstützen.
 
 ### Routing und automatischer FOSSGIS-Versuch
 
@@ -184,7 +189,7 @@ Adresssuche und Routenberechnung übertragen Angaben, die Rückschlüsse auf Woh
 
 | Funktion | Empfänger (Standard) | Übertragene Daten |
 | --- | --- | --- |
-| Adressvorschläge | `nominatim.openstreetmap.org` | Suchtext und Ort der gewählten Schule; ab vier Zeichen nach 450 ms Tipp-Pause |
+| Adresssuche | `nominatim.openstreetmap.org` | Bestätigter Suchtext, gegebenenfalls Schulort und Ausschnitt der Schulstandorte |
 | Autorouten bei leerem `routeServiceUrl` | `router.project-osrm.org` | Koordinaten von Startpunkt und Schule im URL-Pfad |
 | FOSSGIS-Routing | `routing.openstreetmap.de` | Start- und Zielkoordinaten; Fuß-/Radwege bei leerem `routeServiceUrl` und einmaliger Ersatzversuch nach einem Fehler oder einer unbrauchbaren Route |
 | Eigener Primärdienst | konfigurierte `routeServiceUrl` | Start- und Zielkoordinaten sowie Wegtyp (`foot`, `bike`, `car`) |
@@ -193,12 +198,13 @@ Sobald Schule und Startpunkt vorliegen, kann die Route durch eine Adressauswahl,
 
 Bei externen Anfragen werden technisch bedingt auch IP-Adresse und Browserkennung übertragen. Die App zeigt keine eigene Einwilligungsabfrage an und legt keinen app-spezifischen Einwilligungsstatus an. Die verantwortliche Stelle jeder konkreten Instanz muss die Rechtsgrundlage für diese Übermittlungen und ihre Informationspflichten selbst prüfen; diese technische Dokumentation nimmt keine rechtliche Bewertung vor.
 
-Der Route-Score nutzt eine Skala von 0 bis 100. `0` bedeutet, dass im 50-m-Routenkorridor keine relevanten Unfallpunkte liegen; jeder Treffer erhöht den Wert, wobei Kinderbeteiligung, Fuß-/Radbezug und neuere Unfälle stärker gewichtet werden. Unter `2` gilt als geringes Risiko, `2` bis unter `6` als erhöhte Aufmerksamkeit und ab `6` als kritisches Risiko.
+Bei vollständig erfasster Kinderbeteiligung kann der Score Werte von 0 bis 100 annehmen. Kinderbeteiligung, Fuß-/Radbezug und neuere Unfälle erhöhen das Gewicht der Treffer. Sowohl die Berliner CSV 2021 als auch der Standarddownload des Unfallatlas 2024 enthalten kein Kindermerkmal. Für diese Quellen zeigt die App die gezählten historischen Unfallpunkte und Routenlängen.
 
 ## Datenquellen und Attribution
 
-- Schuldaten: JedeSchule / Datenschule, CC0
-- Unfalldaten: Unfallatlas der Statistischen Ämter des Bundes und der Länder, bereitgestellt über OpenGeodata.NRW, Datenlizenz Deutschland Namensnennung 2.0
+- Standard-Schuldaten für Baden-Württemberg von JedeSchule / Datenschule, CC0
+- Standard-Unfalldaten aus dem Unfallatlas der Statistischen Ämter des Bundes und der Länder, bereitgestellt über OpenGeodata.NRW, Datenlizenz Deutschland Namensnennung 2.0
+- Berliner Beispieldaten von der Senatsverwaltung für Stadtentwicklung, Bauen und Wohnen (Schulen, Datenlizenz Deutschland Zero 2.0) und vom Amt für Statistik Berlin-Brandenburg (Unfälle 2021, CC BY laut Katalog)
 - Kartendaten: OpenStreetMap-Mitwirkende, ODbL
 - Geocoding und Routing: OpenStreetMap/Nominatim und konfigurierbare Routingdienste; automatischer FOSSGIS-Ersatzdienst für Fuß-/Radwege und nach einem fehlgeschlagenen oder unbrauchbaren Primärversuch ([FOSSGIS](https://routing.openstreetmap.de/about.html))
 - [OpenStreetMap-Kartenfehler melden](https://www.openstreetmap.org/fixthemap)
@@ -210,7 +216,7 @@ Der Route-Score nutzt eine Skala von 0 bis 100. `0` bedeutet, dass im 50-m-Route
 Je nach Nutzung und Instanzkonfiguration werden folgende externe Server kontaktiert:
 
 - `tile.openstreetmap.org` — Kartenkacheln; technisch bedingt werden IP-Adresse und Browserkennung übermittelt.
-- `nominatim.openstreetmap.org` — Geocoding-Vorschläge; Suchtext und Schulort werden nach mindestens vier Zeichen und 450 Millisekunden Tipp-Pause übertragen.
+- `nominatim.openstreetmap.org` — Adresssuche mit bestätigtem Suchtext, Schulort und Ausschnitt der Schulstandorte.
 - `router.project-osrm.org` — öffentliche Autorouten-Instanz, nur für den Wegtyp Auto bei leerem `routeServiceUrl`.
 - `routing.openstreetmap.de` — FOSSGIS-Routing für Fuß- und Radwege bei leerem `routeServiceUrl` sowie als einmaliger automatischer Ersatzversuch nach einem Fehler oder einer unbrauchbaren Route; [Datenschutz](https://www.fossgis.de/datenschutzerklärung/) und [Nutzungsbedingungen](https://www.fossgis.de/arbeitsgruppen/osm-server/nutzungsbedingungen/).
 

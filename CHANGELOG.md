@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.42.2 - 2026-12-08
+
+- Links zur Schule zeigen das Schulumfeld. Ein Startpunkt aus einem geteilten Link wird nur mit zwei ausgefüllten, numerischen Koordinaten übernommen.
+- Die README verlinkt die amtliche Berliner Unfall-CSV für den Direktabruf aus der App.
+
+## 1.42.1 - 2026-12-08
+
+- Amtliche Schulstandorte können direkt als GeoJSON vom Kartendienst geladen werden. Die App akzeptiert Unfall-CSV-Dateien auch ohne ZIP.
+- Bei einem Ausfall der Unfallquelle bleiben Schulsuche und Routing verfügbar. Die Karte kennzeichnet fehlende Unfalldaten.
+
+## 1.42.0 - 2026-12-08
+
+- SchulwegSafe unterstützt regionale Instanzen mit eigenen Schul- und Unfalldaten. Kartenstart und Adresssuche orientieren sich an den geladenen Schulen.
+- Unfallpunkte werden entlang der gesamten Route ausgewertet. Bei CSV-Dateien ohne vollständige Kinderangabe zeigt die App historische Fallzahlen.
+- Die öffentliche Adresssuche startet erst nach Bestätigung. Bei mehreren Treffern wählen Nutzerinnen und Nutzer den Startpunkt selbst.
+
 ## 1.41.8 - 2026-11-03
 - DOCS: Lizenztexte der mitgelieferten Bibliotheken ergänzt: `app/vendor/THIRD-PARTY-NOTICES.md` nennt Version, Herkunft und Lizenz je Bibliothek, liegt im Lieferpaket (`make zip`) und ist im README-Abschnitt „Lizenz“ verlinkt. Keine Änderung an App-Code oder Konfiguration.
 

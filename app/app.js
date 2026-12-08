@@ -1,7 +1,7 @@
 const SCHULWEGSAFE_DEFAULTS = {
-  title: "Schulwegsicherheit BW",
-  center: [48.6616, 9.3501],
-  zoom: 9,
+  title: "SchulwegSafe",
+  center: [51, 10.4],
+  zoom: 6,
   schoolRadiusMeters: 1000,
   routeBufferMeters: 50,
   maxSearchResults: 8,
@@ -78,17 +78,16 @@ function app(configdata = {}, enclosingHtmlDivElement) {
   }
   // Variante A (F-92): Typprüfung vor dem ersten Fetch (beide Quellen).
   const swsQuellen = [
-    [runtime.config.schoolsDataUrl, "Schulen-Datenquelle"],
-    [runtime.config.accidentDataUrl, "Unfallatlas-Datenquelle"],
+    [runtime.config.schoolsDataUrl, "Schulen-Datenquelle", "json-wfs"],
+    [runtime.config.accidentDataUrl, "Unfallatlas-Datenquelle", "csv-zip"],
   ];
-  for (const [swsUrl, swsLabel] of swsQuellen) {
-    const swsTypWarn = validateUrlTypErwartung(swsUrl, "csv-zip");
+  for (const [swsUrl, swsLabel, swsTyp] of swsQuellen) {
+    const swsTypWarn = validateUrlTypErwartung(swsUrl, swsTyp);
     if (swsTypWarn) {
       renderOdasFehler(runtime.rootElement, new Error(swsTypWarn), {
         url: swsUrl,
         label: swsLabel,
-        typLabel: "Statische Datei",
-        erwarteterTyp: "csv-zip",
+        erwarteterTyp: swsTyp,
       });
       return null;
     }
@@ -125,7 +124,10 @@ function createRuntime(configdata, rootElement) {
     },
     data: {
       schools: [],
+      schoolBounds: null,
       accidents: [],
+      accidentsUnavailable: false,
+      hasChildData: false,
       addressResults: [],
       nearbyAccidents: [],
       routeCandidates: [],
@@ -222,14 +224,14 @@ function renderShell(runtime) {
             <span class="sws-brand-mark" aria-hidden="true">S</span>
             <div>
               <h2>${escapeHtml(appTitle)}</h2>
-              <p>Baden-Württemberg · Schulwege datenbasiert einschätzen</p>
+              <p>Schulwege und Unfallpunkte</p>
             </div>
           </div>
 
           <div class="sws-controls">
             <div class="sws-control sws-control-search">
               <label for="school-search-input-${runtime.uid}">Schule suchen</label>
-              <input id="school-search-input-${runtime.uid}" class="form-control" type="search" placeholder="z.B. Österfeld Vaihingen oder Grundschule Stuttgart" autocomplete="off" aria-expanded="false" aria-controls="school-search-results-${runtime.uid}" />
+              <input id="school-search-input-${runtime.uid}" class="form-control" type="search" placeholder="Schulname oder Ort" autocomplete="off" aria-expanded="false" aria-controls="school-search-results-${runtime.uid}" />
               <div id="school-search-results-${runtime.uid}" class="sws-results is-hidden" role="listbox" aria-live="polite"></div>
             </div>
 
@@ -257,12 +259,8 @@ function renderShell(runtime) {
           <div class="sws-score-strip" id="score-summary-${runtime.uid}">
             <div class="sws-score-badge is-neutral">⚪</div>
             <div class="sws-score-copy">
-              <span class="sws-score-label">Score <a href="#" data-bs-toggle="modal" data-bs-target="#score-info-modal-${runtime.uid}" onclick="event.preventDefault();" class="text-white-50 ms-1 small" style="text-decoration: none;" title="Berechnung erklären">ℹ️</a></span>
+              <span class="sws-score-label">Route</span>
               <span class="sws-score-caption">Schule und Startpunkt wählen</span>
-            </div>
-            <div class="sws-score-value">
-              <strong>-</strong>
-              <small>Score</small>
             </div>
           </div>
 
@@ -297,15 +295,15 @@ function renderShell(runtime) {
           </section>
 
           <section class="sws-panel">
-            <h3>Routenbewertung</h3>
-            <div id="route-mode-note-${runtime.uid}" class="sws-muted">Noch keine Bewertung vorhanden.</div>
-            <div id="route-score-help-${runtime.uid}" class="sws-score-help">${escapeHtml(getScoreExplanation())}</div>
+            <h3>Routenauswertung</h3>
+            <div id="route-mode-note-${runtime.uid}" class="sws-muted">Noch keine Route berechnet.</div>
+            <div id="route-score-help-${runtime.uid}" class="sws-score-help"></div>
             <div id="route-alternatives-${runtime.uid}" class="sws-route-list"></div>
           </section>
 
           <section class="sws-panel sws-panel-wide">
             <h3>Relevante Unfallpunkte</h3>
-            <div id="hazard-list-${runtime.uid}" class="sws-muted">Nach der Bewertung erscheinen hier die wichtigsten Punkte im Routenkorridor.</div>
+            <div id="hazard-list-${runtime.uid}" class="sws-muted">Nach der Berechnung erscheinen hier die Punkte im Routenkorridor.</div>
           </section>
 
           ${renderMethodikbox(runtime)}
@@ -410,7 +408,7 @@ function bindUi(runtime) {
     runtime.startAddressLabel = "";
     clearStartMarker(runtime);
     invalidateRoute(runtime);
-    setStatus(runtime, "info", "Startadresse geändert. Bitte eine Adresse auswählen und die Route neu berechnen.");
+    setStatus(runtime, "info", "Startadresse geändert. Mit Enter oder „Route berechnen“ suchen.");
     queueAddressSearch(runtime, event.target.value);
   });
 
@@ -562,7 +560,7 @@ async function initializeRuntime(runtime) {
 
   const [schools, accidentAtlas] = await Promise.all([
     loadSchools(runtime),
-    loadAccidentAtlas(runtime),
+    loadAccidentAtlas(runtime).catch(() => null),
   ]);
 
   if (!isRuntimeActive(runtime)) {
@@ -570,14 +568,22 @@ async function initializeRuntime(runtime) {
   }
 
   runtime.data.schools = schools;
-  runtime.data.accidents = accidentAtlas.accidents;
-  runtime.data.accidentsTotalCount = accidentAtlas.totalCount;
-  runtime.data.accidentsDiscardedCount = accidentAtlas.discardedCount;
+  const schoolBounds = getCoordinateBounds(schools.map(({ lon, lat }) => [lon, lat]));
+  runtime.data.schoolBounds = schoolBounds;
+  if (schoolBounds) {
+    const { west, south, east, north } = schoolBounds;
+    runtime.map.fitBounds([[south, west], [north, east]], { padding: [28, 28], maxZoom: 15 });
+  }
+  runtime.data.accidents = accidentAtlas?.accidents ?? [];
+  runtime.data.accidentsUnavailable = accidentAtlas === null;
+  runtime.data.hasChildData = accidentAtlas?.hasChildData === true;
+  runtime.data.accidentsTotalCount = accidentAtlas?.totalCount ?? null;
+  runtime.data.accidentsDiscardedCount = accidentAtlas?.discardedCount ?? null;
 
   hideSearchResults(runtime);
   renderHazardKpis(runtime, []);
   renderDataFreshness(runtime);
-  renderScoreGuide(runtime, null);
+  renderScoreSummary(runtime, null);
 
   let appliedSharedState = false;
   try {
@@ -587,7 +593,11 @@ async function initializeRuntime(runtime) {
   }
 
   if (!appliedSharedState) {
-    setStatus(runtime, "success", `${schools.length} eindeutige Schulen und ${accidentAtlas.accidents.length} schulwegrelevante Unfallpunkte geladen.`);
+    if (runtime.data.accidentsUnavailable) {
+      setStatus(runtime, "warning", `${schools.length} eindeutige Schulen geladen. Unfalldaten derzeit nicht verfügbar.`);
+    } else {
+      setStatus(runtime, "success", `${schools.length} eindeutige Schulen und ${accidentAtlas.accidents.length} schulwegrelevante Unfallpunkte geladen.`);
+    }
   }
 }
 
@@ -611,9 +621,11 @@ async function applySharedStateFromUrl(runtime) {
     updateRouteModeButtons(runtime);
   }
 
-  const lat = Number(params.get("lat"));
-  const lon = Number(params.get("lon"));
-  if (Number.isFinite(lat) && Number.isFinite(lon)) {
+  const rawLat = params.get("lat")?.trim();
+  const rawLon = params.get("lon")?.trim();
+  const lat = Number(rawLat);
+  const lon = Number(rawLon);
+  if (rawLat && rawLon && Number.isFinite(lat) && Number.isFinite(lon)) {
     const adresse = params.get("adresse") || "Startadresse aus Link übernommen";
     updateStartPoint(runtime, { lat, lon, label: adresse }, "Startadresse aus geteiltem Link übernommen.");
   }
@@ -682,19 +694,21 @@ async function loadSchools(runtime) {
     runtime.data.schoolsFetchedAt = cached.fetchedAt;
     runtime.data.schoolsFromCache = true;
     // Auch ein noch gueltiger Cache kann den alten Quellfehler/Suchindex enthalten.
-    return cached.data.map(normalizeSchool).map(enrichSchoolForSearch);
+    return cached.data.map(normalizeSchool).filter(isUsableSchool).map(enrichSchoolForSearch);
   }
 
   const payload = await fetchJsonResource(runtime.config.schoolsDataUrl, runtime.config);
-  const rawSchools = Array.isArray(payload) ? payload : payload.schools || payload.data || payload.results;
+  const rawSchools = payload?.type === "FeatureCollection"
+    ? schoolsFromGeoJson(payload)
+    : Array.isArray(payload) ? payload : payload?.schools || payload?.data || payload?.results;
 
   if (!Array.isArray(rawSchools)) {
-    throw new Error("Schuldaten müssen als Array oder als Objekt mit schools/data/results bereitgestellt werden.");
+    throw new Error("Schuldaten müssen als Liste oder als GeoJSON mit Punktgeometrien bereitgestellt werden.");
   }
 
   const schools = rawSchools
     .map(normalizeSchool)
-    .filter((school) => school && school.id && school.name && Number.isFinite(school.lat) && Number.isFinite(school.lon))
+    .filter(isUsableSchool)
     .map((school) => ({ ...school, id: String(school.id) }));
 
   const normalizedSchools = deduplicateSchools(schools)
@@ -707,7 +721,26 @@ async function loadSchools(runtime) {
   return normalizedSchools;
 }
 
+function schoolsFromGeoJson({ features, numberMatched }) {
+  if (!Array.isArray(features)) {
+    throw new Error("Der Schuldienst liefert keine GeoJSON-Standortliste.");
+  }
+  if (Number(numberMatched) > features.length) {
+    throw new Error("Die Standortliste des Schuldienstes ist unvollständig.");
+  }
+  return features.filter((feature) => feature?.geometry?.type === "Point").map((feature) => {
+    const properties = feature.properties || {};
+    return {
+      ...properties,
+      id: properties.id || properties.bsn || feature.id,
+      adresse: properties.adresse || properties.address || [properties.strasse, properties.hausnr].filter(Boolean).join(" "),
+      geo: feature.geometry.coordinates,
+    };
+  });
+}
+
 function normalizeSchool(rawSchool = {}) {
+  rawSchool ??= {};
   const source = rawSchool.fields && typeof rawSchool.fields === "object" ? { ...rawSchool, ...rawSchool.fields } : rawSchool;
   const lat = pickNumber(source, ["lat", "latitude", "y", "YGCSWGS84", "geo_lat", "position_lat"]);
   const lon = pickNumber(source, ["lon", "lng", "long", "longitude", "x", "XGCSWGS84", "geo_lon", "position_lon"]);
@@ -717,8 +750,8 @@ function normalizeSchool(rawSchool = {}) {
   let geoLon = lon;
   if ((!Number.isFinite(geoLat) || !Number.isFinite(geoLon)) && Array.isArray(geo)) {
     if (geo.length >= 2) {
-      geoLon = Number(geo[0]);
-      geoLat = Number(geo[1]);
+      geoLon = pickNumber(geo, [0]);
+      geoLat = pickNumber(geo, [1]);
     }
   }
 
@@ -742,8 +775,13 @@ function normalizeSchool(rawSchool = {}) {
   };
 }
 
+function isUsableSchool({ id, name, lat, lon }) {
+  return Boolean(id && name) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180 && (lat !== 0 || lon !== 0);
+}
+
 async function loadAccidentAtlas(runtime) {
-  const cacheKey = `accidents:${runtime.config.accidentDataUrl}`;
+  // Ältere Cache-Einträge haben fehlende Kinderangaben als false gespeichert.
+  const cacheKey = `accidents:v2:${runtime.config.accidentDataUrl}`;
   const cached = await readCacheEntry(cacheKey);
   if (isCacheEntryFresh(cached, runtime.config.cacheTtlStunden)) {
     runtime.data.accidentsFetchedAt = cached.fetchedAt;
@@ -751,32 +789,44 @@ async function loadAccidentAtlas(runtime) {
     return normalizeAccidentAtlasCacheEntry(cached.data);
   }
 
-  await ensureJsZip();
-  const buffer = await fetchBinaryResource(runtime.config.accidentDataUrl, runtime.config);
-  const zip = await JSZip.loadAsync(buffer);
-  const csvFile = Object.values(zip.files).find((file) => !file.dir && /\.csv$/i.test(file.name));
-
-  if (!csvFile) {
-    throw new Error("Im Unfallatlas-ZIP wurde keine CSV-Datei gefunden.");
+  const csvText = await loadAccidentCsv(runtime.config);
+  if (csvText.trimStart().startsWith("<")) {
+    throw new Error("Die Unfallquelle liefert HTML statt CSV.");
   }
-
-  const csvText = await csvFile.async("string");
   const parsedRows = await parseCsv(csvText);
   // F-73: alle geparsten Datensaetze werden mitgezaehlt, damit die Anzahl der
   // durch isSchoolRouteRelevantAccident() verworfenen (nicht schulwegrelevanten)
   // Unfaelle der Nutzerin/dem Nutzer sichtbar gemacht werden kann.
   const allAccidents = parsedRows.map(normalizeAccident);
+  if (allAccidents.length && !allAccidents.some(({ geometry }) => geometry.coordinates.every(Number.isFinite))) {
+    throw new Error("Die Unfallquelle enthält keine auswertbaren Punktkoordinaten.");
+  }
   const accidents = allAccidents.filter(isSchoolRouteRelevantAccident);
   const result = {
     accidents,
     totalCount: allAccidents.length,
     discardedCount: allAccidents.length - accidents.length,
+    hasChildData: allAccidents.length > 0 && allAccidents.every(({ properties }) => properties.ist_kind !== null),
   };
 
   runtime.data.accidentsFetchedAt = Date.now();
   runtime.data.accidentsFromCache = false;
   await writeCacheEntry(cacheKey, result);
   return result;
+}
+
+async function loadAccidentCsv(config) {
+  const url = config.accidentDataUrl;
+  if (/\.csv(?:[?#]|$)/i.test(url)) {
+    return fetchOdasCompatibleText(url, config);
+  }
+  await ensureJsZip();
+  const zip = await JSZip.loadAsync(await fetchBinaryResource(url, config));
+  const csvFile = Object.values(zip.files).find((file) => !file.dir && /\.csv$/i.test(file.name));
+  if (!csvFile) {
+    throw new Error("Im Unfallatlas-ZIP wurde keine CSV-Datei gefunden.");
+  }
+  return csvFile.async("string");
 }
 
 // Cache-Eintraege aus Versionen vor F-73 speicherten ein reines Array ohne
@@ -791,12 +841,13 @@ function normalizeAccidentAtlasCacheEntry(cachedData) {
     }
   }
   if (Array.isArray(cachedData)) {
-    return { accidents: cachedData, totalCount: null, discardedCount: null };
+    return { accidents: cachedData, totalCount: null, discardedCount: null, hasChildData: false };
   }
   return {
     accidents: Array.isArray(cachedData?.accidents) ? cachedData.accidents : [],
     totalCount: Number.isFinite(cachedData?.totalCount) ? cachedData.totalCount : null,
     discardedCount: Number.isFinite(cachedData?.discardedCount) ? cachedData.discardedCount : null,
+    hasChildData: cachedData?.hasChildData === true,
   };
 }
 
@@ -806,6 +857,10 @@ function normalizeAccident(row) {
   const jahr = pickInteger(row, ["UJAHR", "jahr"]);
   const wochentag = pickInteger(row, ["UWOCHENTAG", "wochentag"]);
   const stunde = pickInteger(row, ["USTUNDE", "stunde"]);
+  const istFuss = toBooleanFlag(row.IstFuss ?? row.ist_fuss);
+  const istRad = toBooleanFlag(row.IstRad ?? row.ist_rad);
+  const childFlag = String(row.IstKind ?? row.ist_kind ?? "").trim().toLowerCase();
+  const istKind = /^(0|1|false|true|nein|ja|no|yes)$/.test(childFlag) ? toBooleanFlag(childFlag) : null;
 
   return {
     type: "Feature",
@@ -817,11 +872,11 @@ function normalizeAccident(row) {
       jahr,
       wochentag,
       stunde,
-      ist_rad: toBooleanFlag(row.IstRad ?? row.ist_rad),
-      ist_fuss: toBooleanFlag(row.IstFuss ?? row.ist_fuss),
-      ist_kind: toBooleanFlag(row.IstKind ?? row.ist_kind),
+      ist_rad: istRad,
+      ist_fuss: istFuss,
+      ist_kind: istKind,
       gewicht_basis: 1,
-      titel: buildAccidentTitle(row),
+      titel: buildAccidentTitle(istKind, istFuss, istRad),
     },
   };
 }
@@ -929,7 +984,9 @@ function queueAddressSearch(runtime, query) {
   }
 
   const normalizedQuery = String(query || "").trim();
-  if (normalizedQuery.length < 4) {
+  const serviceUrl = runtime.config.geocodingServiceUrl || SCHULWEGSAFE_DEFAULTS.geocodingServiceUrl;
+  const isPublicNominatim = /^https?:\/\/nominatim\.openstreetmap\.org(?=[:/?#]|$)/i.test(serviceUrl);
+  if (normalizedQuery.length < 4 || isPublicNominatim) {
     runtime.data.addressResults = [];
     hideStartAddressResults(runtime);
     return;
@@ -946,7 +1003,7 @@ async function searchStartAddress(runtime, query) {
   const requestToken = ++runtime.addressRequestVersion;
   let results;
   try {
-    results = await fetchAddressCandidates(query, runtime.selectedSchool, runtime.config);
+    results = await fetchAddressCandidates(query, runtime.selectedSchool, runtime.config, runtime.data.schoolBounds);
   } catch (error) {
     if (!isRuntimeActive(runtime) || requestToken !== runtime.addressRequestVersion) return null;
     throw error;
@@ -978,16 +1035,21 @@ async function resolveStartAddressAndRoute(runtime) {
       setStatus(runtime, "warning", "Für diese Startadresse wurde kein Treffer gefunden.");
       return;
     }
+    if (results.length > 1) {
+      setStatus(runtime, "info", "Mehrere Startadressen gefunden. Bitte einen Treffer auswählen.");
+      return;
+    }
     selectStartAddress(runtime, results[0], "Startadresse gefunden. Route wird berechnet.");
   }
 
   await evaluateRoute(runtime);
 }
 
-async function fetchAddressCandidates(query, selectedSchool, config = {}) {
-  const searchQuery = selectedSchool?.ort && !query.toLowerCase().includes(selectedSchool.ort.toLowerCase())
-    ? `${query}, ${selectedSchool.ort}, Baden-Wuerttemberg`
-    : `${query}, Baden-Wuerttemberg`;
+async function fetchAddressCandidates(query, selectedSchool, config = {}, schoolBounds = null) {
+  const schoolOrt = selectedSchool?.ort;
+  const searchQuery = schoolOrt && !query.toLowerCase().includes(schoolOrt.toLowerCase())
+    ? `${query}, ${schoolOrt}`
+    : query;
   const url = new URL(
     String(config.geocodingServiceUrl || "").trim() || SCHULWEGSAFE_DEFAULTS.geocodingServiceUrl,
   );
@@ -996,6 +1058,11 @@ async function fetchAddressCandidates(query, selectedSchool, config = {}) {
   url.searchParams.set("countrycodes", "de");
   url.searchParams.set("addressdetails", "1");
   url.searchParams.set("q", searchQuery);
+  if (schoolBounds) {
+    const { west, south, east, north } = schoolBounds;
+    const padding = 0.03;
+    url.searchParams.set("viewbox", [west - padding, south - padding, east + padding, north + padding].join(","));
+  }
 
   const response = await fetch(url.toString(), {
     headers: {
@@ -1436,7 +1503,11 @@ async function selectSchool(runtime, school) {
     runtime.map.setView([school.lat, school.lon], 15);
   }
 
-  setStatus(runtime, "success", `${nearbyAccidents.length} schulwegrelevante Unfallpunkte im 1-km-Umkreis.`);
+  if (runtime.data.accidentsUnavailable) {
+    setStatus(runtime, "warning", "Schule ausgewählt. Unfalldaten derzeit nicht verfügbar.");
+  } else {
+    setStatus(runtime, "success", `${nearbyAccidents.length} schulwegrelevante Unfallpunkte im 1-km-Umkreis.`);
+  }
 
   if (!runtime.startPoint) {
     return;
@@ -1475,7 +1546,7 @@ function renderAccidentsOnMap(runtime, accidents) {
 
   accidents.forEach((accident) => {
     const latLng = [accident.geometry.coordinates[1], accident.geometry.coordinates[0]];
-    const weight = getHazardWeight(accident.properties, SCHULWEGSAFE_DEFAULTS.currentYear);
+    const weight = runtime.data.hasChildData ? getHazardWeight(accident.properties) : null;
     const marker = L.circleMarker(latLng, {
       radius: Math.max(4, Math.min(10, 3 + weight)),
       color: "#9f1239",
@@ -1493,7 +1564,7 @@ function renderAccidentsOnMap(runtime, accidents) {
       accidents.map((accident) => [
         accident.geometry.coordinates[1],
         accident.geometry.coordinates[0],
-        getHazardWeight(accident.properties, SCHULWEGSAFE_DEFAULTS.currentYear) / 3,
+        runtime.data.hasChildData ? getHazardWeight(accident.properties) / 3 : 1,
       ]),
       { radius: 22, blur: 18, maxZoom: 17 },
     ).addTo(runtime.map);
@@ -1504,7 +1575,7 @@ function renderAccidentPopup(accident, weight) {
   return `
     <div class="sws-popup">
       <strong>${escapeHtml(accident.properties.titel || "Unfallpunkt")}</strong>
-      <div>Score-Gewicht: ${weight.toFixed(1)}</div>
+      ${weight === null ? "" : `<div>Score-Gewicht: ${weight.toFixed(1)}</div>`}
       <div>Jahr: ${escapeHtml(String(accident.properties.jahr || ""))}</div>
       <div>Stunde: ${escapeHtml(String(accident.properties.stunde || ""))}</div>
     </div>
@@ -1547,16 +1618,25 @@ function renderHazardKpi(label, kontext, id, uid) {
 }
 
 function renderHazardKpis(runtime, accidents) {
-  const childCount = accidents.filter((accident) => accident.properties.ist_kind).length;
+  if (runtime.data.accidentsUnavailable) {
+    runtime.ui.hazardKpis.innerHTML = "<span>Unfalldaten derzeit nicht verfügbar</span>";
+    return;
+  }
   const walkCount = accidents.filter((accident) => accident.properties.ist_fuss).length;
   const bikeCount = accidents.filter((accident) => accident.properties.ist_rad).length;
   const config = runtime.config;
 
-  runtime.ui.hazardKpis.innerHTML =
+  let html =
     renderHazardKpi(`${accidents.length} Punkte im Umfeld`, config.kpiKontext1, "1", runtime.uid) +
     renderHazardKpi(`${walkCount} Fuß`, config.kpiKontext2, "2", runtime.uid) +
-    renderHazardKpi(`${bikeCount} Rad`, config.kpiKontext3, "3", runtime.uid) +
-    renderHazardKpi(`${childCount} Kinder`, config.kpiKontext4, "4", runtime.uid);
+    renderHazardKpi(`${bikeCount} Rad`, config.kpiKontext3, "3", runtime.uid);
+  if (runtime.data.hasChildData) {
+    const childCount = accidents.filter((accident) => accident.properties.ist_kind).length;
+    html += renderHazardKpi(
+      `${childCount} mit Kinderbeteiligung`, config.kpiKontext4, "4", runtime.uid,
+    );
+  }
+  runtime.ui.hazardKpis.innerHTML = html;
 }
 
 function renderDataFreshness(runtime) {
@@ -1565,6 +1645,9 @@ function renderDataFreshness(runtime) {
     .map((accident) => accident.properties.jahr)
     .filter(Number.isFinite);
   const parts = [];
+  if (runtime.data.accidentsUnavailable) {
+    parts.push("Unfalldaten derzeit nicht verfügbar.");
+  }
   if (jahre.length) {
     parts.push(`Unfalldaten: Jahrgang ${Math.max(...jahre)}`);
   }
@@ -1738,17 +1821,23 @@ async function evaluateRoute(runtime) {
 
   const scoredRoutes = routes.map((route) => ({
     ...route,
-    scoreResult: calculateRouteHazardScore(route.coordinates, runtime.data.nearbyAccidents, {
-      currentYear: SCHULWEGSAFE_DEFAULTS.currentYear,
-      hazardBufferMeters: SCHULWEGSAFE_DEFAULTS.routeBufferMeters,
+    scoreResult: calculateRouteHazardScore(route.coordinates, runtime.data.accidents, {
+      weighted: runtime.data.hasChildData,
     }),
-  })).sort((left, right) => left.scoreResult.score - right.scoreResult.score);
+  }));
+  if (runtime.data.hasChildData) {
+    scoredRoutes.sort((left, right) => left.scoreResult.score - right.scoreResult.score);
+  }
 
   runtime.data.routeCandidates = scoredRoutes;
+  const visibleAccidents = new Map(
+    [...runtime.data.nearbyAccidents, ...scoredRoutes[0].scoreResult.hits].map((accident) => [accident.geometry, accident]),
+  );
+  renderAccidentsOnMap(runtime, [...visibleAccidents.values()]);
   renderRouteVisuals(runtime, scoredRoutes);
   renderScoreSummary(runtime, { selected: scoredRoutes[0], alternatives: scoredRoutes, modeLabel: `${getRouteModeLabel(runtime.routeMode)} mit Routing` });
   updateShareUrl(runtime);
-  setStatus(runtime, "success", `${getRouteModeLabel(runtime.routeMode)} bewertet.`);
+  setStatus(runtime, "success", `${getRouteModeLabel(runtime.routeMode)} ${runtime.data.hasChildData ? "bewertet" : "berechnet"}.`);
 }
 
 function normalizeRouteCandidates(payload) {
@@ -1824,7 +1913,9 @@ function renderRouteVisuals(runtime, scoredRoutes) {
   });
 
   const bestRoute = scoredRoutes[0];
-  const riskSegments = buildRouteRiskSegments(bestRoute.coordinates, bestRoute.scoreResult.hits);
+  const riskSegments = runtime.data.hasChildData
+    ? buildRouteRiskSegments(bestRoute.coordinates, bestRoute.scoreResult.hits)
+    : [];
   if (riskSegments.length) {
     runtime.layers.routeSegments = riskSegments.map((segment) => L.polyline(
       segment.coordinates.map((coordinate) => [coordinate[1], coordinate[0]]),
@@ -1867,6 +1958,9 @@ function invalidateRoute(runtime) {
     runtime.routeController.abort();
     runtime.routeController = null;
   }
+  if (runtime.data.routeCandidates.length) {
+    renderAccidentsOnMap(runtime, runtime.data.nearbyAccidents);
+  }
   runtime.data.routeCandidates = [];
   clearRouteVisuals(runtime);
   renderScoreSummary(runtime, null);
@@ -1899,6 +1993,10 @@ function getLevelEmoji(level) {
 }
 
 function renderScoreSummary(runtime, payload) {
+  if (!runtime.data.hasChildData) {
+    renderRouteProfile(runtime, payload);
+    return;
+  }
   if (!payload || !payload.selected) {
     runtime.ui.scoreSummary.className = "sws-score-strip";
     runtime.ui.scoreSummary.innerHTML = `
@@ -1960,19 +2058,49 @@ function renderScoreSummary(runtime, payload) {
   renderRecommendations(runtime, bestRoute.scoreResult, payload.alternatives);
 }
 
+function formatAccidentCount(count) {
+  return `${count} ${count === 1 ? "Unfallpunkt" : "Unfallpunkte"}`;
+}
+
+function renderRouteProfile(runtime, payload) {
+  const route = payload?.selected;
+  const showAccidents = !runtime.data.accidentsUnavailable;
+  const routeCaption = showAccidents
+    ? (route ? formatAccidentCount(route.scoreResult.hits.length) + " im Routenkorridor" : "Schule und Startpunkt wählen")
+    : "Unfalldaten derzeit nicht verfügbar";
+  runtime.ui.scoreSummary.className = "sws-score-strip";
+  runtime.ui.scoreSummary.innerHTML = `
+    <div class="sws-score-copy">
+      <span class="sws-score-label">${route ? escapeHtml(getCompactScoreLabel(payload.modeLabel)) : "Route"}</span>
+      <span class="sws-score-caption">${routeCaption}</span>
+    </div>
+  `;
+  runtime.ui.routeModeNote.textContent = route
+    ? `${payload.modeLabel.replace(" mit Routing", "")} · ${formatDistance(route.distance)}${route.duration ? ` · ca. ${formatDuration(route.duration)}` : ""}`
+    : "Noch keine Route berechnet.";
+  runtime.ui.routeScoreHelp.textContent = showAccidents ? "Gezählt werden historische Unfallpunkte bis 50 m neben der gesamten Route." : "";
+  runtime.ui.routeAlternatives.innerHTML = (payload?.alternatives || []).map((alternative, index) => `
+    <div class="sws-route-item">
+      <strong>Route ${index + 1}</strong>
+      <span>${formatDistance(alternative.distance)}${showAccidents ? ` · ${formatAccidentCount(alternative.scoreResult.hits.length)}` : ""}</span>
+    </div>
+  `).join("");
+  if (!showAccidents) {
+    runtime.ui.hazardList.textContent = "Die Unfallquelle konnte nicht geladen werden.";
+  } else if (route) {
+    renderHazardList(runtime, route.scoreResult.hits);
+  } else {
+    runtime.ui.hazardList.textContent = "Nach der Berechnung erscheinen hier die Punkte im Routenkorridor.";
+  }
+  renderRecommendations(runtime, null);
+}
+
 function getCompactScoreLabel(modeLabel = "") {
   if (modeLabel.includes("Fußweg")) return "Fußweg";
   if (modeLabel.includes("Radroute")) return "Radroute";
   if (modeLabel.includes("Autoroute")) return "Autoroute";
   if (modeLabel.includes("Routing")) return "Routenbewertung";
   return modeLabel || "Score";
-}
-
-function getScoreExplanation(score) {
-  if (Number.isFinite(Number(score))) {
-    return `Score ${Number(score).toFixed(1)}. 0 bedeutet keine relevanten Unfallpunkte im 50-m-Routenkorridor. Jeder Treffer erhöht den Wert; Kinderbeteiligung, Fuß-/Radbezug und neuere Unfälle wiegen stärker. Unter 2 = geringes Risiko, 2 bis unter 6 = erhöhte Aufmerksamkeit, ab 6 = kritisches Risiko.`;
-  }
-  return "0 bedeutet keine relevanten Unfallpunkte im 50-m-Routenkorridor. Jeder Treffer erhöht den Wert; Kinderbeteiligung, Fuß-/Radbezug und neuere Unfälle wiegen stärker. Unter 2 = geringes Risiko, 2 bis unter 6 = erhöhte Aufmerksamkeit, ab 6 = kritisches Risiko.";
 }
 
 function renderScoreGuide(runtime, scoreResult) {
@@ -2060,7 +2188,7 @@ function renderHazardList(runtime, hits) {
         <thead>
           <tr>
             <th>Unfallpunkt</th>
-            <th>Gewicht</th>
+            ${runtime.data.hasChildData ? "<th>Gewicht</th>" : ""}
             <th>Abstand</th>
             <th>Merkmale</th>
           </tr>
@@ -2069,7 +2197,7 @@ function renderHazardList(runtime, hits) {
           ${topHits.map((hit) => `
             <tr>
               <td>${escapeHtml(hit.properties.titel || "Unfallpunkt")}</td>
-              <td>${hit.weight.toFixed(1)}</td>
+              ${runtime.data.hasChildData ? `<td>${hit.weight.toFixed(1)}</td>` : ""}
               <td>${hit.distanceMeters.toFixed(0)} m</td>
               <td>${escapeHtml(describeAccident(hit.properties))}</td>
             </tr>
@@ -2217,18 +2345,32 @@ function findDenseHitCluster(hits, clusterRadiusMeters = 150) {
 function calculateRouteHazardScore(routeCoordinates, accidents, options = {}) {
   const bufferMeters = Number(options.hazardBufferMeters || SCHULWEGSAFE_DEFAULTS.routeBufferMeters);
   const currentYear = Number(options.currentYear || SCHULWEGSAFE_DEFAULTS.currentYear);
+  const weighted = options.weighted !== false;
+  const bounds = getCoordinateBounds(routeCoordinates);
+  const latPadding = bufferMeters / 111320;
   const hits = [];
 
   accidents.forEach((accident) => {
     const [lon, lat] = accident.geometry.coordinates;
+    // Schneller Ausschluss außerhalb des Korridors vor der Prüfung jedes Routensegments.
+    if (!bounds || lat < bounds.south - latPadding || lat > bounds.north + latPadding) {
+      return;
+    }
+    const lonPadding = latPadding / Math.cos(degreesToRadians(lat));
+    if (lon < bounds.west - lonPadding || lon > bounds.east + lonPadding) {
+      return;
+    }
     const distanceMeters = distanceToRouteMeters([lon, lat], routeCoordinates);
     if (distanceMeters > bufferMeters) {
       return;
     }
-    const weight = roundToSingleDecimal(getHazardWeight(accident.properties, currentYear));
+    const weight = weighted ? roundToSingleDecimal(getHazardWeight(accident.properties, currentYear)) : null;
     hits.push({ ...accident, distanceMeters: roundToSingleDecimal(distanceMeters), weight });
   });
 
+  if (!weighted) {
+    return { score: null, level: null, hits: hits.sort((left, right) => left.distanceMeters - right.distanceMeters) };
+  }
   const score = roundToSingleDecimal(Math.min(100, hits.reduce((sum, hit) => sum + hit.weight, 0)));
   return {
     score,
@@ -2386,6 +2528,7 @@ const TYP_BEZEICHNUNG = {
   "ckan-dl": "Datei-Download",
   "ods21": "Open-Data-Suche (API v2.1)",
   "wfs": "Kartendienst (WFS)",
+  "json-wfs": "JSON-Datei oder Kartendienst (WFS)",
   "sparql": "Wissensdatenbank (SPARQL)",
   "csv-zip": "Statische Datei"
 };
@@ -2399,8 +2542,9 @@ function validateUrlTypErwartung(url, erwarteterTyp) {
     "ckan-dl": /\/dataset\/.*\/resource\/.*\/download\//i,
     "ods21": /\/api\/explore\/v2\.1\//i,
     "wfs": /service=WFS/i,
+    "json-wfs": /\.(geojson|json)([?#]|$)|[?&]service=WFS(?:&|$)/i,
     "sparql": /\/api\/ts\/v1\/kg\/sparql/i,
-    "csv-zip": /\.(csv|json|zip)(\?|$)/i
+    "csv-zip": /\.(csv|zip)([?#]|$)/i
   };
   const re = checks[erwarteterTyp];
   if (!re) return null;
@@ -2831,8 +2975,9 @@ function pickString(source, keys) {
 
 function pickNumber(source, keys) {
   for (const key of keys) {
-    if (source[key] !== undefined && source[key] !== null && source[key] !== "") {
-      const value = Number(String(source[key]).replace(",", "."));
+    const raw = String(source[key] ?? "").trim();
+    if (raw) {
+      const value = Number(raw.replace(",", "."));
       if (Number.isFinite(value)) {
         return value;
       }
@@ -2855,9 +3000,9 @@ function stableSchoolId(source) {
     .replace(/^-|-$/g, "");
 }
 
-function buildAccidentTitle(row) {
-  const kind = toBooleanFlag(row.IstKind) ? "Kinderbeteiligung" : "Unfallpunkt";
-  const mode = toBooleanFlag(row.IstFuss) ? "Fußverkehr" : toBooleanFlag(row.IstRad) ? "Radverkehr" : "Verkehr";
+function buildAccidentTitle(istKind, istFuss, istRad) {
+  const kind = istKind ? "Kinderbeteiligung" : "Unfallpunkt";
+  const mode = istFuss ? "Fußverkehr" : istRad ? "Radverkehr" : "Verkehr";
   return `${kind} ${mode}`;
 }
 
@@ -3035,6 +3180,19 @@ function distanceToRouteMeters(point, routeCoordinates) {
   return minimumDistance;
 }
 
+function getCoordinateBounds(coordinates) {
+  if (!coordinates?.length) return null;
+  const [[lon, lat]] = coordinates;
+  const bounds = { west: lon, south: lat, east: lon, north: lat };
+  for (const [longitude, latitude] of coordinates) {
+    bounds.west = Math.min(bounds.west, longitude);
+    bounds.south = Math.min(bounds.south, latitude);
+    bounds.east = Math.max(bounds.east, longitude);
+    bounds.north = Math.max(bounds.north, latitude);
+  }
+  return bounds;
+}
+
 function findNearestRouteSegmentIndex(point, routeCoordinates) {
   if (!Array.isArray(routeCoordinates) || routeCoordinates.length < 2) {
     return -1;
@@ -3138,7 +3296,7 @@ function renderEnhancedDescriptionPage(config) {
       <div class="d-flex align-items-center mb-4 pb-2 border-bottom">
         <div class="sws-brand-mark me-3" style="width: 48px; height: 48px; font-size: 1.8rem; display: flex; align-items: center; justify-content: center; background: linear-gradient(135deg, #0f766e 0%, #2563eb 100%); color: #fff; border-radius: 8px; font-weight: bold;">S</div>
         <div>
-          <h2 class="mb-0 text-dark h3 fw-bold">Über SchulwegSafe BW</h2>
+          <h2 class="mb-0 text-dark h3 fw-bold">Über ${escapeHtml(config.titel || SCHULWEGSAFE_DEFAULTS.title)}</h2>
           <p class="text-muted small mb-0">Hintergrundinformationen und Berechnungsgrundlagen</p>
         </div>
       </div>
@@ -3278,14 +3436,14 @@ function parseMarkdownToHtml(markdownString) {
 }
 
 function renderEnhancedDataSources(config) {
-  const schoolsUrl = safeHttpUrl(config.schoolsDataUrl || "");
-  const accidentUrl = safeHttpUrl(config.accidentDataUrl || "");
+  const schoolsUrl = safeHttpUrl(getOdasApiUrl(config, "schulen"));
+  const accidentUrl = safeHttpUrl(getOdasApiUrl(config, "unfallatlas"));
   const schoolsDownload = schoolsUrl
-    ? `<a href="${escapeHtml(schoolsUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-primary d-flex align-items-center justify-content-center"><span>Rohdaten-JSON laden</span> &nbsp;&nearr;</a>`
-    : `<span class="btn btn-sm btn-primary d-flex align-items-center justify-content-center"><span>Rohdaten-JSON laden</span> &nbsp;&nearr;</span>`;
+    ? `<a href="${escapeHtml(schoolsUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-primary d-flex align-items-center justify-content-center"><span>Schuldaten öffnen</span> &nbsp;&nearr;</a>`
+    : `<span class="btn btn-sm btn-primary d-flex align-items-center justify-content-center"><span>Schuldaten öffnen</span> &nbsp;&nearr;</span>`;
   const accidentDownload = accidentUrl
-    ? `<a href="${escapeHtml(accidentUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-primary d-flex align-items-center justify-content-center"><span>Rohdaten-ZIP laden</span> &nbsp;&nearr;</a>`
-    : `<span class="btn btn-sm btn-primary d-flex align-items-center justify-content-center"><span>Rohdaten-ZIP laden</span> &nbsp;&nearr;</span>`;
+    ? `<a href="${escapeHtml(accidentUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-primary d-flex align-items-center justify-content-center"><span>Unfalldaten öffnen</span> &nbsp;&nearr;</a>`
+    : `<span class="btn btn-sm btn-primary d-flex align-items-center justify-content-center"><span>Unfalldaten öffnen</span> &nbsp;&nearr;</span>`;
   
   return `
     <div class="sws-sources-grid mt-4">
@@ -3295,17 +3453,13 @@ function renderEnhancedDataSources(config) {
           <div class="p-3 rounded border bg-light h-100 d-flex flex-column justify-content-between">
             <div>
               <div class="d-flex justify-content-between align-items-center mb-2">
-                <strong class="text-dark">Schulstandorte BW</strong>
-                <span class="badge bg-success-subtle text-success border border-success-subtle rounded-pill">CC0 Lizenz</span>
+                <strong class="text-dark">Schulstandorte</strong>
               </div>
               <p class="small text-muted mb-3" style="font-size: 0.85rem;">
-                Verzeichnis aller Schulen in Baden-Württemberg mit Geokoordinaten und Metadaten. Bereitgestellt von Datenschule / JedeSchule.
+                Schulstandorte mit Geokoordinaten und Angaben zur Schule.
               </p>
             </div>
             <div class="d-grid gap-2">
-              <a href="https://github.com/Datenschule/schulscraper-data" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-outline-secondary d-flex align-items-center justify-content-center">
-                <span>Projekt-Website (GitHub)</span> &nbsp;&nearr;
-              </a>
               ${schoolsDownload}
             </div>
           </div>
@@ -3316,17 +3470,13 @@ function renderEnhancedDataSources(config) {
           <div class="p-3 rounded border bg-light h-100 d-flex flex-column justify-content-between">
             <div>
               <div class="d-flex justify-content-between align-items-center mb-2">
-                <strong class="text-dark">Unfallatlas 2024</strong>
-                <span class="badge bg-primary-subtle text-primary border border-primary-subtle rounded-pill">dl-de/by-2-0</span>
+                <strong class="text-dark">Unfallereignisse</strong>
               </div>
               <p class="small text-muted mb-3" style="font-size: 0.85rem;">
-                Punktgenaue Straßenverkehrsunfälle der amtlichen Statistik mit Personen- und Mobilitätsbezug (Fuß, Rad, Auto).
+                Standorte erfasster Verkehrsunfälle. Das Berichtsjahr steht an der Karte.
               </p>
             </div>
             <div class="d-grid gap-2">
-              <a href="https://www.opengeodata.nrw.de/produkte/transport_verkehr/unfallatlas/" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-outline-secondary d-flex align-items-center justify-content-center">
-                <span>Geodata-Portal NRW</span> &nbsp;&nearr;
-              </a>
               ${accidentDownload}
             </div>
           </div>
@@ -3360,7 +3510,7 @@ function renderEnhancedScoringExplanation() {
     <div class="sws-scoring-details-block mt-4 pt-3 border-top">
       <h4 class="h6 text-dark fw-bold mb-3">Bewertungsschlüssel (Score-Berechnung)</h4>
       <p class="small text-muted mb-4" style="font-size: 0.88rem;">
-        Der Route-Score berechnet sich aus der Summe der gewichteten Unfallpunkte in einem <strong>50 Meter breiten Korridor</strong> (25m links und rechts) entlang des berechneten Schulwegs. Ein Score von <code>0</code> bedeutet, dass im Korridor keine registrierten Unfälle liegen. Höhere Werte signalisieren ein erhöhtes Gefahrenpotenzial; rechnerisch ist der Wert auf maximal 100 begrenzt, in der Praxis liegen Routen deutlich darunter.
+        Bei vollständigen Angaben zur Kinderbeteiligung summiert der Score die gewichteten Unfallpunkte <strong>bis 50 m neben der gesamten Route</strong>. Ein Score von <code>0</code> bedeutet, dass der geladene Datensatz im gewählten Ausschnitt keine passenden Ereignisse enthält. Der Wert beschreibt historische Fallzahlen und ist auf 100 begrenzt.
       </p>
       
       <!-- Stufen-Visualisierung -->
